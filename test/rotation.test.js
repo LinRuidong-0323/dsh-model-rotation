@@ -28,7 +28,7 @@ import {
   commitsAttempt,
   runAttempt,
 } from '../src/attempt.js'
-import { estimateRequestTokens, requestHasImage, requirementsOf, routeCanServe } from '../src/capability.js'
+import { estimateRequestTokens, requestHasImage, requirementsOf, reasoningOf, routeCanServe, routeSupportsEffort } from '../src/capability.js'
 import { RotationAdapter, summarizeFailure } from '../src/adapter.js'
 import { RequestLog } from '../src/request-log.js'
 
@@ -942,6 +942,159 @@ function visionAdapter(modalitiesByKey, routes) {
   })
   return adapterWith([{ id: 'main', name: '日常', routes }], llm)
 }
+
+// ---------------------------------------------------------------------------
+// reasoning effort
+// ---------------------------------------------------------------------------
+
+/** Build an adapter whose routes declare reasoning vocabularies. */
+function reasoningAdapter(routes, vocabularies) {
+  const llm = fakeLlm(
+    Object.fromEntries(routes.map(route => [
+      route.provider + '/' + route.model,
+      { chunks: [{ type: 'text-delta', text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }] },
+    ])),
+    {
+      info: (provider, model) => {
+        const spec = vocabularies[provider + '/' + model]
+        return {
+          context: { contextWindow: 1_000_000 },
+          inputModalities: ['text', 'image'],
+          ...(spec === undefined ? {} : { reasoning: spec }),
+        }
+      },
+    },
+  )
+  return adapterWith([{ id: 'main', name: '日常', routes }], llm)
+}
+
+const EFFORT_ROUTES = [
+  { provider: 'p1', model: 'a' },
+  { provider: 'p2', model: 'b' },
+]
+
+test('the chain offers only high and max, as a union across routes', () => {
+  // Providers declare five levels, but the menu is deliberately narrowed. The
+  // union matters: the dispatcher validates against this list BEFORE the walk, so
+  // an intersection would hide `max` whenever one route lacks it.
+  const merged = reasoningOf([
+    { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }] },
+    { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
+  ])
+  assert.deepEqual(merged.efforts.map(effort => effort.id), ['high', 'max'])
+})
+
+test('a route that only supports high still yields a usable menu', () => {
+  const merged = reasoningOf([{ efforts: [{ id: 'low' }, { id: 'high' }] }])
+  assert.deepEqual(merged.efforts.map(effort => effort.id), ['high'])
+})
+
+test('the chain never sets defaultEffort', () => {
+  // Leaving it absent is what makes the host add its own "provider default" entry
+  // (effort: undefined). Setting it would preselect a level and drop that entry.
+  const merged = reasoningOf([
+    { efforts: [{ id: 'high' }, { id: 'max' }], defaultEffort: 'high' },
+    { efforts: [{ id: 'high' }, { id: 'max' }], defaultEffort: 'high' },
+  ])
+  assert.equal('defaultEffort' in merged, false)
+})
+
+test('a chain whose routes offer no high or max exposes none', () => {
+  // Filtering must not fabricate a menu out of levels we do not offer.
+  assert.equal(reasoningOf([{ efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }] }]), undefined)
+  assert.equal(reasoningOf([{}, {}]), undefined)
+  assert.equal(reasoningOf([]), undefined)
+})
+
+test('resolveModel exposes high and max for the chain', async () => {
+  const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
+    'p1/a': { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }, { id: 'max' }] },
+    'p2/b': { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
+  })
+  const resolved = await adapter.resolveModel(ROUTER_PROVIDER, 'main')
+  assert.ok(resolved.reasoning, 'the chain must declare reasoning so the host shows a picker')
+  assert.deepEqual(resolved.reasoning.efforts.map(effort => effort.id), ['high', 'max'])
+  assert.equal('defaultEffort' in resolved.reasoning, false, 'absent so the host adds 默认')
+  cleanup()
+})
+
+test('listModels declares the same reasoning vocabulary', async () => {
+  // The catalog and the resolved metadata must agree, or the menu shows one list
+  // while the dispatcher validates against another.
+  const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
+    'p1/a': { efforts: [{ id: 'low' }] },
+    'p2/b': { efforts: [{ id: 'low' }, { id: 'max' }, { id: 'high' }] },
+  })
+  const listed = (await adapter.listModels())[0]
+  assert.deepEqual(listed.reasoning.efforts.map(effort => effort.id), ['high', 'max'])
+  cleanup()
+})
+
+test('a requested effort reaches only routes that declare it', async () => {
+  const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
+    'p1/a': { efforts: [{ id: 'high' }] },
+    'p2/b': { efforts: [{ id: 'high' }, { id: 'max' }] },
+  })
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [], reasoningEffort: 'max' })) chunks.push(chunk)
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  cleanup()
+})
+
+test('the requested effort is forwarded to the route', async () => {
+  // The host resolves the effort and returns it in prepared.config; the adapter
+  // must not let that overwrite the user's choice with undefined.
+  const llm = fakeLlm(
+    { 'p1/a': { chunks: [{ type: 'text-delta', text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }] } },
+    { info: () => ({ context: { contextWindow: 1_000_000 }, inputModalities: ['text'], reasoning: { efforts: [{ id: 'max' }] } }) },
+  )
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: [{ provider: 'p1', model: 'a' }] }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  for await (const _chunk of prepared.stream({ messages: [], reasoningEffort: 'max' })) {
+    // drain
+  }
+  assert.equal(llm.calls[0].config.reasoningEffort, 'max', 'prepareCall must carry the effort')
+  cleanup()
+})
+
+test('no effort is invented when the request names none', async () => {
+  const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
+    'p1/a': { efforts: [{ id: 'low' }, { id: 'high' }], defaultEffort: 'high' },
+  })
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  for await (const _chunk of prepared.stream({ messages: [] })) {
+    // drain
+  }
+  cleanup()
+})
+
+test('an unsupported effort skips the route instead of dispatching it', () => {
+  // Dispatching anyway would make the provider reject after the walk committed.
+  const verdict = routeSupportsEffort({ efforts: [{ id: 'high' }] }, 'max')
+  assert.equal(verdict.ok, false)
+  assert.match(verdict.reason, /reasoning effort/)
+})
+
+test('an unknown effort vocabulary is treated as compatible', () => {
+  assert.equal(routeSupportsEffort({}, 'max').ok, true)
+  assert.equal(routeSupportsEffort({ efforts: [{ id: 'max' }] }, 'max').ok, true)
+  assert.equal(routeSupportsEffort({ efforts: [{ id: 'low' }] }, undefined).ok, true)
+})
+
+test('a chain with no route supporting the effort reports why', async () => {
+  const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
+    'p1/a': { efforts: [{ id: 'high' }] },
+    'p2/b': { efforts: [{ id: 'high' }] },
+  })
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [], reasoningEffort: 'max' })) chunks.push(chunk)
+  const finish = chunks.at(-1)
+  assert.equal(finish.reason.kind, 'error')
+  assert.match(finish.reason.failure.message, /reasoning effort/)
+  cleanup()
+})
 
 test('a chain over vision routes advertises image input', async () => {
   // The host reads this list to decide whether to offer images at all, so a

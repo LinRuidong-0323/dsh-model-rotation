@@ -21,7 +21,7 @@
  * @module adapter
  */
 import { classifyUnfinishedStream, codeOf, describe, runAttempt } from './attempt.js'
-import { requirementsOf, routeCanServe } from './capability.js'
+import { reasoningOf, requirementsOf, routeCanServe, routeSupportsEffort } from './capability.js'
 import { ROUTER_PROVIDER } from './config.js'
 import { buildChain, shouldFailover } from './chain.js'
 import { CooldownTable } from './cooldown.js'
@@ -178,6 +178,10 @@ export class RotationAdapter {
             if (typeof modality === 'string' && modality !== '') modalities.add(modality)
           }
         }
+        // The picker entry mirrors `resolveModel`: the catalog and the resolved
+        // metadata must agree on the effort vocabulary, or the menu shows one list
+        // and the dispatcher validates against another.
+        const reasoning = reasoningOf(infos)
         return {
           provider: ROUTER_PROVIDER,
           id: chain.id,
@@ -189,11 +193,11 @@ export class RotationAdapter {
             .map(route => route.provider + '/' + route.model + (route.note ? '（' + route.note + '）' : ''))
             .join(' → '),
           ...(anyDeclared && modalities.size > 0 ? { inputModalities: [...modalities] } : {}),
+          ...(reasoning === undefined ? {} : { reasoning }),
         }
       }),
     )
   }
-
   /**
    * Resolve one chain's metadata.
    *
@@ -249,10 +253,18 @@ export class RotationAdapter {
 
     // `contextWindow` belongs under `context`: the registry validates
     // `context.contextWindow` and silently ignores a stray flat field.
+    //
+    // `reasoning` is what makes the host render a reasoning-effort picker for
+    // this chain. It is a vocabulary, not a capacity, so the union across routes
+    // is correct: the dispatcher validates the requested effort against this list
+    // before the walk, and the capability gate then routes to a route that
+    // actually declares it.
+    const reasoning = reasoningOf(infos)
     return {
       ...base,
       ...(windows.length > 0 ? { context: { contextWindow: Math.max(...windows) } } : {}),
       ...(anyDeclared && modalities.size > 0 ? { inputModalities: [...modalities] } : {}),
+      ...(reasoning === undefined ? {} : { reasoning }),
     }
   }
 
@@ -327,13 +339,34 @@ export class RotationAdapter {
         continue
       }
 
+      // Reasoning gate. The chain advertises the union of its routes' efforts, so
+      // the host can ask for a level only some routes accept. Skipping the rest
+      // here is what makes that union honest: without this, a request for "max"
+      // would be dispatched to a "low/high" route and fail upstream.
+      const effortVerdict = routeSupportsEffort(info, options?.reasoningEffort)
+      if (!effortVerdict.ok) {
+        skipped.push({ route, reason: effortVerdict.reason })
+        this.#log.info?.(`model-rotation: skipping ${label}: ${effortVerdict.reason}`)
+        continue
+      }
+
       const started = Date.now()
       let prepared
       this.#hooks.onAttemptStart?.()
       try {
         // The registry's prepareCall takes a config object, not (provider, model).
+        //
+        // The requested reasoning effort must go WITH it. The host validates the
+        // effort against this exact route and returns the resolved value in
+        // `config`; omitting it here would let the route's own default silently
+        // replace the user's choice, because `prepared.config` is spread over the
+        // forwarded request afterwards.
+        const config = { provider: route.provider, model: route.model }
+        if (typeof options?.reasoningEffort === 'string' && options.reasoningEffort !== '') {
+          config.reasoningEffort = options.reasoningEffort
+        }
         prepared = await withTimeout(
-          Promise.resolve(this.ctx?.llm?.prepareCall?.({ provider: route.provider, model: route.model }, signal)),
+          Promise.resolve(this.ctx?.llm?.prepareCall?.(config, signal)),
           INFO_TIMEOUT_MS,
           'prepareCall',
         )
@@ -364,12 +397,22 @@ export class RotationAdapter {
       // This plugin's own knobs are removed first: `idleTimeoutMs` and
       // `timeoutMs` are read by this adapter, and forwarding them would hand a
       // downstream provider a field it never defined.
+      //
+      // The reasoning effort needs an explicit fallback. `prepared.config` is
+      // authoritative when the host resolved it, but a route that declares no
+      // reasoning metadata leaves the key present-and-undefined, and spreading
+      // that over the request would erase the user's choice.
       const { idleTimeoutMs: _idle, timeoutMs: _timeout, ...requestBody } = options ?? {}
       const forwarded = {
         ...requestBody,
         ...(prepared.config ?? {}),
         provider: route.provider,
         model: route.model,
+        ...(prepared.config?.reasoningEffort === undefined &&
+        typeof options?.reasoningEffort === 'string' &&
+        options.reasoningEffort !== ''
+          ? { reasoningEffort: options.reasoningEffort }
+          : {}),
       }
 
       let attempt
@@ -562,6 +605,21 @@ export class RotationAdapter {
               contextWindow: raw.context?.contextWindow,
               inputModalities: raw.inputModalities === undefined ? undefined : [...raw.inputModalities],
               toolUpdate: raw.toolUpdate,
+              // Reasoning vocabulary, normalized so callers do not have to guard
+              // against a malformed entry. An absent list stays absent: a route
+              // that declares nothing is "unknown", not "no reasoning".
+              efforts: Array.isArray(raw.reasoning?.efforts)
+                ? raw.reasoning.efforts
+                    .filter(effort => typeof effort?.id === 'string' && effort.id !== '')
+                    .map(effort => ({
+                      id: effort.id,
+                      name: typeof effort.name === 'string' && effort.name !== '' ? effort.name : effort.id,
+                    }))
+                : undefined,
+              defaultEffort:
+                typeof raw.reasoning?.defaultEffort === 'string' && raw.reasoning.defaultEffort !== ''
+                  ? raw.reasoning.defaultEffort
+                  : undefined,
             }
     } catch {
       info = undefined

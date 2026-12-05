@@ -170,3 +170,102 @@ export function requirementsOf(options) {
     reservedOutputTokens: typeof options?.maxTokens === 'number' ? options.maxTokens : 0,
   }
 }
+
+/**
+ * The reasoning levels this plugin offers, weakest first.
+ *
+ * The providers behind a chain declare five levels (`off`/`low`/`medium`/`high`/
+ * `max`), but exposing all of them makes the menu long without adding decisions
+ * worth making. Two levels cover the real choice:
+ *
+ * - `high` — the provider's own default effort. Listed explicitly as well, so the
+ *   menu still offers it after the user has picked `max`.
+ * - `max`  — the deepest reasoning a route can do.
+ *
+ * `default` is NOT in this list. The host synthesizes a "provider default" entry
+ * (`effort: undefined`) whenever `defaultEffort` is absent, which is exactly the
+ * behaviour wanted here: pick "default" and the route decides for itself. Faking a
+ * level named `default` would instead send a literal id no provider declares.
+ */
+const OFFERED_EFFORTS = Object.freeze(['high', 'max'])
+
+/** Ordering used when sorting offered levels; unknown ids sort last. */
+const EFFORT_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'max'])
+
+/** @param {string} id - an effort id. @returns {number} its sort rank. */
+function effortRank(id) {
+  const index = EFFORT_ORDER.indexOf(id)
+  return index === -1 ? EFFORT_ORDER.length : index
+}
+
+/**
+ * Collect the reasoning vocabulary one chain should advertise.
+ *
+ * The chain is presented to the host as a single model, so it needs a single
+ * effort list. Three rules shape the answer:
+ *
+ * - **Only the offered levels survive.** A provider's `off`/`low`/`medium` are
+ *   filtered out, so the menu shows `默认 / high / max`.
+ * - **The union across routes, not the intersection.** The dispatcher validates a
+ *   requested effort against this list BEFORE the walk runs, so an intersection
+ *   would hide `max` when one route lacks it. The capability gate then routes the
+ *   request to a route that actually declares the level.
+ * - **`defaultEffort` is deliberately absent.** Leaving it out is what makes the
+ *   host add its "provider default" entry; setting it would preselect that level
+ *   and remove the entry.
+ *
+ * @param {Array<{efforts?: Array<{id: string, name?: string}>}>} infos
+ *   - resolved route metadata, in chain order.
+ * @returns {{efforts: Array<{id: string, name: string}>} | undefined}
+ *   the chain vocabulary, or undefined when no route offers any of the levels.
+ */
+export function reasoningOf(infos) {
+  const byId = new Map()
+  let anyDeclared = false
+
+  for (const info of infos) {
+    const efforts = info?.efforts
+    if (!Array.isArray(efforts) || efforts.length === 0) continue
+    anyDeclared = true
+    for (const effort of efforts) {
+      if (typeof effort?.id !== 'string' || effort.id === '') continue
+      if (!OFFERED_EFFORTS.includes(effort.id)) continue
+      // First name wins: a later route's label for the same id must not override
+      // the one already shown, so the menu does not change with route order.
+      if (!byId.has(effort.id)) {
+        byId.set(effort.id, {
+          id: effort.id,
+          name: typeof effort.name === 'string' && effort.name !== '' ? effort.name : effort.id,
+        })
+      }
+    }
+  }
+
+  if (!anyDeclared || byId.size === 0) return undefined
+
+  const efforts = [...byId.values()].sort((left, right) => effortRank(left.id) - effortRank(right.id))
+  return { efforts }
+}
+
+/**
+ * Whether one route can serve a request at the reasoning effort being asked for.
+ *
+ * A route that declared nothing is treated as compatible (unknown is not
+ * "unsupported"). A route that declared a vocabulary but lacks the requested id
+ * is a real mismatch: dispatching anyway would make the provider reject the call
+ * after the walk has already committed to that route.
+ *
+ * @param {{efforts?: Array<{id: string}>}} info - resolved route metadata.
+ * @param {string | undefined} requested - the effort the request carries.
+ * @returns {{ok: true} | {ok: false, reason: string}} the verdict.
+ */
+export function routeSupportsEffort(info, requested) {
+  if (typeof requested !== 'string' || requested === '') return { ok: true }
+  const efforts = info?.efforts
+  if (!Array.isArray(efforts) || efforts.length === 0) return { ok: true }
+  if (efforts.some(effort => effort?.id === requested)) return { ok: true }
+  return {
+    ok: false,
+    reason: 'route does not support reasoning effort "' + requested + '"',
+  }
+}

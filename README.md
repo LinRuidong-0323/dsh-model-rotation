@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.2.10，已安装并在生产 profile 中日常使用。**
-> 160 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 172 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -109,7 +109,7 @@ dsh-model-rotation/
     ├── lifecycle.test.js          168 行   9 项：挂载/卸载、重载隔离
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
-    └── rotation.test.js          1264 行  79 项：核心语义
+    └── rotation.test.js          1417 行  91 项：核心语义
 ```
 
 ### 3.2 提交语义（目标第 2 项）
@@ -180,7 +180,40 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 160 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 172 项单元测试守着这个语义（含"未知保持未知"）。
+
+### 3.5.2 推理强度
+
+链在模型选择器里会显示一个推理强度下拉，选项为 **默认 / high / max**。
+
+| 选项 | 含义 | 实际发送 |
+|---|---|---|
+| 默认 | 不指定，由 provider 自己决定 | 不发送 `reasoningEffort` |
+| high | provider 的默认强度 | `reasoningEffort: 'high'` |
+| max | 路由能给出的最深推理 | `reasoningEffort: 'max'` |
+
+**「默认」这一项是宿主自己加的，插件不伪造它。** 宿主的菜单构造逻辑是：
+
+```js
+effortChoices = [
+  ...(reasoning.defaultEffort === undefined
+        ? [{ effort: undefined, label: "默认" }]   // ← 宿主加的
+        : []),
+  ...reasoning.efforts.map(e => ({ effort: e.id, label: e.name }))
+]
+```
+
+所以插件**故意不设 `defaultEffort`**。如果设了，宿主会去掉「默认」项并预选那一档；
+如果伪造一个 id 叫 `default` 的档位，会把 `"default"` 这个字符串发给 provider，
+而没有任何 provider 认这个 id。
+
+**只暴露 high 和 max。** provider 通常声明五档（`off/low/medium/high/max`），
+全部列出会让菜单变长而不增加有效选择。
+
+**为什么是并集而不是交集。** 一条链的不同路由支持的档位不同（比如
+`trae2api-hub` 有 5 档，`wb-proxy` 只有 3 档）。宿主会在遍历开始**之前**用这个列表
+校验请求，取交集会让 `max` 根本选不到；取并集则由派发前的能力筛选把请求送到真正
+支持它的路由。**未声明档位的路由视为未知，照常放行。**
 
 ### 3.6 错误策略（目标第 5 项）
 
@@ -318,7 +351,7 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 160/160
+### 4.1 单元测试 172/172
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
