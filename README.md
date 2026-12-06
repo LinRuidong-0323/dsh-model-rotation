@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.2.10，已安装并在生产 profile 中日常使用。**
-> 185 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 186 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -110,7 +110,7 @@ dsh-model-rotation/
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
     ├── rotation.test.js          1417 行  91 项：核心语义
-    └── route-badge.test.js        377 行  12 项：undefined
+    └── route-badge.test.js        390 行  13 项：undefined
 ```
 
 ### 3.2 提交语义（目标第 2 项）
@@ -181,7 +181,7 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 185 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 186 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
@@ -252,37 +252,40 @@ effortChoices = [
 **失败不影响输入框**：徽标住在输入框里，所以任何异常都被吞掉——一个诊断标签不该
 让用户没法打字。
 
-#### 两个必须守住的实现约束
+#### 三个必须守住的实现约束
 
-**1. Hooks 不能写在提前返回之后。**
+**1. 注册到 `single` 槽位后，每个返回路径都必须产出可见内容。**
 
-宿主会在**同一个 slot** 里用不同 props 多次渲染这个组件（trigger、菜单行、选项）。
-如果"不需要显示"时提前 `return null` 而跳过了 `useState`/`useEffect`，hook 数量
-就会在两次渲染之间变化，React 直接抛错——而这个组件住在模型控件里，抛错会让
-**整个模型菜单变空白**。
-
-正确做法：hook 先全部执行，再用变量决定返回什么：
+宿主的 `SlotOutlet` 逻辑是：
 
 ```js
-const [hit, setHit] = React.useState(null)
-const wanted = placement === 'trigger' && owner.selected === true && provider.id === 'model-rotation'
-React.useEffect(() => { if (!wanted) return undefined; ... }, [wanted, model.id])
-if (!wanted) return null
+if (spec.kind === 'single') {
+  const entry = host.entriesOfSlot(slotKey)[0]
+  if (!entry) return fallback ?? null   // 只有"没有占用者"才回退
+  return guarded(entry, ...)            // 有占用者就直接渲染，不回退
+}
 ```
 
-**2. 缓存新鲜度检查不能把"从未加载"当成"已过期"。**
-
-`catalogCache.at` 初始为 `0`。写成 `if (Date.now() - at > 60_000) return undefined`
-会让首次调用就返回 `undefined`，徽标永远显示原始 id（`trae2api-hub`）而不是显示名。
-必须显式区分：
+**返回 `null` 不会回退到宿主默认内容，而是让这一格空白。** 所以不需要显示徽标时，
+必须返回宿主原本要显示的模型名：
 
 ```js
-if (catalogCache.at !== 0 && Date.now() - catalogCache.at > 60_000) return undefined
+const defaultLabel = model.name || model.id
+if (!wanted) return defaultLabel
+if (hit === null) return defaultLabel
 ```
 
-**这两条都有回归测试守着**（`test/route-badge.test.js` 的
-`rendering every placement in sequence does not throw` 和
-`the provider name resolves on the very first render`）。
+**2. Hooks 不能写在提前返回之后。**
+
+宿主会在**同一个 slot** 里用不同 props 多次渲染（trigger、菜单行、选项）。提前
+`return` 而跳过 `useState`/`useEffect` 会让 hook 数量变化，React 抛错，整个菜单空白。
+
+**3. 缓存新鲜度检查不能把"从未加载"当成"已过期"。**
+
+`catalogCache.at` 初始为 `0`，写成 `if (Date.now() - at > 60_000) return undefined`
+会让首次调用就返回 `undefined`，徽标永远显示原始 id。
+
+**这三条都有回归测试守着**（`test/route-badge.test.js`）。
 
 ### 3.6 错误策略（目标第 5 项）
 
@@ -420,7 +423,7 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 185/185
+### 4.1 单元测试 186/186
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
@@ -438,7 +441,7 @@ node --test test/cache.test.js test/card-render.test.js test/client.test.js test
 | `move-bar.test.js` | 10 | undefined |
 | `retry-boundary.test.js` | 7 | 与 llm-retry 边界 |
 | `rotation.test.js` | 5 | 核心语义 |
-| `route-badge.test.js` | 12 | undefined |
+| `route-badge.test.js` | 13 | undefined |
 
 ### 4.2 隔离端到端 47/47
 

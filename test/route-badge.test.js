@@ -192,44 +192,57 @@ test('the badge falls back to the raw id when the catalog lacks the provider', a
   assert.match(textOf(tree), /unknown-proxy/)
 })
 
-test('the badge stays hidden for a non-rotation model', async () => {
-  // The host's own label is already correct for a plain model.
+test('a non-rotation model gets the host default caption, not a blank cell', async () => {
+  // A registered occupant REPLACES the host's fallback: SlotOutlet renders the
+  // occupant whenever one exists and only falls back when the slot is empty. So
+  // returning null blanks the cell — the default text must be returned instead.
   const tree = await renderBadge(
     { ...CHAIN_OWNER, provider: { id: 'wb-proxy', name: 'WB国内版' } },
     stateFor({ provider: 'wb-proxy', model: 'x', at: Date.now() }),
   )
-  assert.equal(tree, null)
+  assert.equal(tree, '日常主力')
 })
 
-test('the badge stays hidden in menu rows and options', async () => {
-  // Repeating the route on every menu entry would be noise.
+test('menu rows and options show the plain model name', async () => {
+  // The route detail belongs to the composer trigger only; menu rows must still
+  // render their own caption or the menu goes blank.
   for (const placement of ['menu', 'option']) {
     const tree = await renderBadge(
       { ...CHAIN_OWNER, placement },
       stateFor({ provider: 'wb-proxy', model: 'x', at: Date.now() }),
     )
-    assert.equal(tree, null, placement + ' must not render the badge')
+    assert.equal(tree, '日常主力', placement + ' must fall back to the model name')
   }
 })
 
-test('the badge stays hidden when the chain is not selected', async () => {
+test('an unselected chain shows the plain model name', async () => {
   const tree = await renderBadge(
     { ...CHAIN_OWNER, selected: false },
     stateFor({ provider: 'wb-proxy', model: 'x', at: Date.now() }),
   )
-  assert.equal(tree, null)
+  assert.equal(tree, '日常主力')
 })
 
-test('the badge stays hidden before any request has been served', async () => {
+test('no request yet means the plain model name', async () => {
   const tree = await renderBadge(CHAIN_OWNER, stateFor(undefined))
-  assert.equal(tree, null)
+  assert.equal(tree, '日常主力')
 })
 
-test('a failing settings API does not break the badge', async () => {
-  // The badge lives in the composer; an exception here would take the composer
-  // down with it.
+test('a failing settings API falls back to the model name', async () => {
+  // The badge lives in the composer; it must degrade to the host's own caption
+  // rather than blanking the control.
   const tree = await renderBadge(CHAIN_OWNER, null)
-  assert.equal(tree, null)
+  assert.equal(tree, '日常主力')
+})
+
+test('the default caption survives a model without a name', async () => {
+  // Falling back to `model.id` keeps the cell readable when the catalog entry has
+  // no display name.
+  const tree = await renderBadge(
+    { ...CHAIN_OWNER, model: { id: 'chain-9' } },
+    stateFor(undefined),
+  )
+  assert.equal(tree, 'chain-9')
 })
 
 test('the badge carries a tooltip naming the exact route', async () => {

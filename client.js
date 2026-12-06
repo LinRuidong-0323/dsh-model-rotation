@@ -577,13 +577,21 @@ window.__ModuleLoader__.load({
     /**
      * The inline label beside the composer's model name.
      *
-     * The host renders this inside its own model control, so it must stay small
-     * and non-interactive. It answers one question the chain otherwise hides:
-     * WHICH route actually served the last request, and under which provider's
-     * display name.
+     * The host renders this inside its own model control. Two facts about that
+     * slot decide the shape of this component:
      *
-     * Only shown for a rotation chain that is the current selection — for any
-     * other model the host's own label is already correct.
+     * 1. **A registered occupant replaces the fallback entirely.** The host's
+     *    `SlotOutlet` renders the occupant whenever one exists and only falls
+     *    back when the slot is EMPTY — so returning `null` leaves a blank cell,
+     *    it does not fall back to the model name. Every path must therefore
+     *    return the default text, never `null`.
+     * 2. **Hooks must run unconditionally.** The host renders this slot for the
+     *    composer trigger, for menu rows and for options with different props, so
+     *    an early return before a hook changes the hook count and React throws —
+     *    which blanks the whole menu.
+     *
+     * It shows the route that actually served the last request, and the model
+     * name everywhere else.
      */
     function RouteBadge(props) {
       const owner = props ?? {}
@@ -591,13 +599,9 @@ window.__ModuleLoader__.load({
       const model = owner.model ?? {}
       const placement = owner.placement ?? 'trigger'
 
-      // Hooks must run on every render, in the same order. The host renders this
-      // slot for the composer trigger, for menu rows and for options — possibly
-      // interleaved — so an early return before the hooks changes their order and
-      // makes React throw, which blanks the whole model menu. Decide what to show
-      // AFTER the hooks instead.
       const [hit, setHit] = React.useState(null)
 
+      // Only the composer trigger, for our own route, carries the route detail.
       const wanted =
         placement === 'trigger' && owner.selected === true && provider.id === 'model-rotation'
 
@@ -634,8 +638,13 @@ window.__ModuleLoader__.load({
         }
       }, [wanted, model.id])
 
-      if (!wanted) return null
-      if (hit === null) return null
+      // The host's own caption: the model's display name. Used wherever this
+      // component is not the route badge, because a null return would blank the
+      // cell instead of restoring the default.
+      const defaultLabel = typeof model.name === 'string' && model.name !== '' ? model.name : model.id
+
+      if (!wanted) return defaultLabel
+      if (hit === null) return defaultLabel
 
       const group = catalogName(hit.provider)
       const label = group === undefined ? hit.provider : group
