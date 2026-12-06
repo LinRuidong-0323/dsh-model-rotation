@@ -73,15 +73,41 @@ test('the card registers into the plugin settings tab slot', () => {
     },
   }
   plugin.apply(ctx)
-  assert.equal(registered.length, 1)
+  // Two surfaces: the settings card, and the composer's route badge.
+  assert.equal(registered.length, 2)
+
+  const card = registered.find(entry => entry.options.name === 'settings.plugins.tab')
+  assert.ok(card, 'the settings card must register into settings.plugins.tab')
   // `settings.plugins.tab` is the child list `PluginsSettingsSection` declares and
   // reads with `ctx.slots.entries(...)`; it is what becomes the tab strip. The
   // shell's own `plugins.item` slot is a different surface entirely.
-  assert.equal(registered[0].options.name, 'settings.plugins.tab')
   // A list slot is addressed by `id`, and the section renders `label`.
-  assert.equal(registered[0].options.id, 'model-rotation')
-  assert.equal(typeof registered[0].options.label, 'function')
-  assert.equal(registered[0].options.key, undefined, 'a list slot must not be given a key')
+  assert.equal(card.options.id, 'model-rotation')
+  assert.equal(typeof card.options.label, 'function')
+  assert.equal(card.options.key, undefined, 'a list slot must not be given a key')
+})
+
+test('the route badge registers into the composer model label slot', () => {
+  const plugin = loadPlugin()
+  const registered = []
+  const ctx = {
+    get: () => null,
+    effect: () => () => {},
+    slots: {
+      inject: (slot, callback) => {
+        callback()
+        return () => {}
+      },
+      register: (options, component) => {
+        registered.push({ options, component })
+        return () => {}
+      },
+    },
+  }
+  plugin.apply(ctx)
+  const badge = registered.find(entry => entry.options.name === 'conversation.input.model.label')
+  assert.ok(badge, 'the route badge must register into the composer label slot')
+  assert.equal(typeof badge.component, 'function')
 })
 
 // The artifact runs inside a vm context, so its objects carry that realm's

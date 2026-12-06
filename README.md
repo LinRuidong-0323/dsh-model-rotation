@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.2.10，已安装并在生产 profile 中日常使用。**
-> 172 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 182 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -103,13 +103,14 @@ dsh-model-rotation/
 └── test/
     ├── cache.test.js              127 行   5 项：元数据缓存与清理
     ├── card-render.test.js        156 行  13 项：undefined
-    ├── client.test.js             212 行  15 项：设置卡片纯函数
+    ├── client.test.js             238 行  16 项：设置卡片纯函数
     ├── cooldown.test.js           299 行  13 项：undefined
     ├── diagnostics.test.js        192 行   9 项：in-flight 计数与诊断
     ├── lifecycle.test.js          168 行   9 项：挂载/卸载、重载隔离
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
-    └── rotation.test.js          1417 行  91 项：核心语义
+    ├── rotation.test.js          1417 行  91 项：核心语义
+    └── route-badge.test.js        242 行   9 项：undefined
 ```
 
 ### 3.2 提交语义（目标第 2 项）
@@ -180,7 +181,7 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 172 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 182 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
@@ -214,6 +215,42 @@ effortChoices = [
 `trae2api-hub` 有 5 档，`wb-proxy` 只有 3 档）。宿主会在遍历开始**之前**用这个列表
 校验请求，取交集会让 `max` 根本选不到；取并集则由派发前的能力筛选把请求送到真正
 支持它的路由。**未声明档位的路由视为未知，照常放行。**
+
+### 3.5.3 当前路由徽标
+
+模型名旁边会显示**实际服务这次请求的渠道和模型**：
+
+```
+日常主力  WB国内版 · deepseek-v4.1-flash
+```
+
+一条链有 4 条路由，正在用哪一条恰恰是最需要随时看到的信息——尤其当第一条出问题、
+链已经降级到第二条时。
+
+**挂载点**是宿主的 `conversation.input.model.label` 槽位：
+
+> Non-interactive inline model label; selection controls remain owner-managed.
+
+这是宿主在模型名旁预留的只读位置，它的 ownerProps 提供 `provider`、`model`、
+`placement`、`selected`。
+
+**显示规则**：
+
+| 条件 | 行为 |
+|---|---|
+| 不是 `model-rotation` 路由 | 不显示（宿主标签本来就对） |
+| `placement !== 'trigger'` | 不显示（菜单每行重复没意义） |
+| 不是当前选中 | 不显示 |
+| 还没有请求记录 | 不显示 |
+| 设置接口失败 | 不显示且不抛错 |
+
+**渠道显示名**从 catalog 的 `id → name` 映射获取（`wb-proxy` → `WB国内版`），
+缓存 60 秒；映射失败回退到原始 id，而不是隐藏徽标。
+
+**降级后能自动更新**：每 5 秒刷新一次 `/state`，切换后几秒内就能看到新路由。
+
+**失败不影响输入框**：徽标住在输入框里，所以任何异常都被吞掉——一个诊断标签不该
+让用户没法打字。
 
 ### 3.6 错误策略（目标第 5 项）
 
@@ -351,24 +388,25 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 172/172
+### 4.1 单元测试 182/182
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
-node --test test/cache.test.js test/card-render.test.js test/client.test.js test/cooldown.test.js test/diagnostics.test.js test/lifecycle.test.js test/move-bar.test.js test/retry-boundary.test.js test/rotation.test.js
+node --test test/cache.test.js test/card-render.test.js test/client.test.js test/cooldown.test.js test/diagnostics.test.js test/lifecycle.test.js test/move-bar.test.js test/retry-boundary.test.js test/rotation.test.js test/route-badge.test.js
 ```
 
 | 文件 | 断言数 | 覆盖 |
 |---|---|---|
 | `cache.test.js` | 5 | 元数据缓存与清理 |
 | `card-render.test.js` | 13 | undefined |
-| `client.test.js` | 15 | 设置卡片纯函数 |
+| `client.test.js` | 16 | 设置卡片纯函数 |
 | `cooldown.test.js` | 13 | undefined |
 | `diagnostics.test.js` | 9 | in-flight 计数与诊断 |
 | `lifecycle.test.js` | 9 | 挂载/卸载、重载隔离 |
 | `move-bar.test.js` | 10 | undefined |
 | `retry-boundary.test.js` | 7 | 与 llm-retry 边界 |
 | `rotation.test.js` | 5 | 核心语义 |
+| `route-badge.test.js` | 9 | undefined |
 
 ### 4.2 隔离端到端 47/47
 

@@ -180,8 +180,10 @@ export async function mountCard(state) {
       },
     },
   })
-  assert.equal(registered.length, 1, 'the card must register into the tab slot')
-  const Card = registered[0].component
+  // Two contributions: the settings card and the composer route badge.
+  const card = registered.find(entry => entry.options.name === 'settings.plugins.tab')
+  assert.ok(card, 'the card must register into the tab slot')
+  const Card = card.component
 
   let tree = null
   let renders = 0

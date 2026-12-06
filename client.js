@@ -12,6 +12,9 @@ window.__ModuleLoader__.load({
     // `ctx.slots.entries('settings.plugins.tab')`. `plugins.item` is a different
     // slot (the shell's own cards), so registering there puts the card nowhere.
     const SLOT = 'settings.plugins.tab'
+    // The host's inline model label beside the composer's model name. A single
+    // slot, so the host renders whatever one contribution it finds.
+    const MODEL_LABEL_SLOT = 'conversation.input.model.label'
 
     let localeService = null
 
@@ -44,6 +47,7 @@ window.__ModuleLoader__.load({
       'lastFailure': '最近失败',
       'noDiagnostics': '暂无记录',
       'inFlight': '进行中 {count} 个请求',
+      'routeBadgeTitle': '当前实际使用：{provider} · {model}',
     }
     const EN = {
       'meta.title': 'Model rotation',
@@ -74,6 +78,7 @@ window.__ModuleLoader__.load({
       'lastFailure': 'Last failure',
       'noDiagnostics': 'Nothing recorded yet',
       'inFlight': '{count} request(s) in flight',
+      'routeBadgeTitle': 'Currently served by {provider} · {model}',
     }
 
     function t(key, vars) {
@@ -124,6 +129,10 @@ window.__ModuleLoader__.load({
       '.dshMr-diag{font-size:12px;color:var(--dsw-alias-label-tertiary);font-family:var(--dsw-font-markdown-code-block-small)}',
       '.dshMr-msg{font-size:13px}',
       '.dshMr-msg[data-kind=error]{color:var(--dsw-alias-state-error-primary)}',
+      // The route badge lives inside the host's model control, so it must not
+      // push the layout: no padding, no border, just a quiet caption that
+      // inherits the control's own text colour.
+      '.dshMr-badge{font-size:11px;line-height:1;color:var(--dsw-alias-label-tertiary);white-space:nowrap;margin-left:4px;opacity:.85}',
       // A checkbox styled as a switch. The input stays in the DOM for keyboard
       // and screen-reader access; only its track is drawn.
       '.dshMr-switch{display:flex;align-items:center;gap:6px;cursor:pointer;user-select:none;position:relative}',
@@ -565,6 +574,99 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * The inline label beside the composer's model name.
+     *
+     * The host renders this inside its own model control, so it must stay small
+     * and non-interactive. It answers one question the chain otherwise hides:
+     * WHICH route actually served the last request, and under which provider's
+     * display name.
+     *
+     * Only shown for a rotation chain that is the current selection — for any
+     * other model the host's own label is already correct.
+     */
+    function RouteBadge(props) {
+      const owner = props ?? {}
+      const provider = owner.provider ?? {}
+      const model = owner.model ?? {}
+      const placement = owner.placement ?? 'trigger'
+
+      // The host also renders this slot for menu rows and options; a badge there
+      // would repeat on every entry. Only the trigger carries it.
+      if (placement !== 'trigger' || owner.selected !== true) return null
+      if (provider.id !== 'model-rotation') return null
+
+      const [hit, setHit] = React.useState(null)
+
+      React.useEffect(() => {
+        let live = true
+        const load = async () => {
+          try {
+            const response = await fetch(API + '/state', { headers: { accept: 'application/json' } })
+            if (!response.ok) return
+            const next = await response.json()
+            if (!live) return
+            setHit(next?.diagnostics?.lastHit?.[model.id] ?? null)
+          } catch {
+            // A badge must never break the composer.
+          }
+        }
+        void load()
+        // The route can change mid-session after a failover, so refresh while the
+        // label is mounted. Five seconds is slow enough to be free and fast enough
+        // to notice a switch during a turn.
+        const timer = setInterval(load, 5_000)
+        return () => {
+          live = false
+          clearInterval(timer)
+        }
+      }, [model.id])
+
+      if (hit === null) return null
+
+      const group = catalogName(hit.provider)
+      const label = group === undefined ? hit.provider : group
+
+      return h(
+        'span',
+        {
+          className: 'dshMr-badge',
+          title: t('routeBadgeTitle', { provider: label, model: hit.model }),
+        },
+        label + ' · ' + hit.model,
+      )
+    }
+
+    /**
+     * Resolve a provider id to its display name.
+     *
+     * The catalog is fetched lazily and cached, because the badge renders in the
+     * composer where a per-render fetch would be wasteful. A failed lookup falls
+     * back to the raw id rather than hiding the badge.
+     */
+    let catalogCache = { at: 0, byId: {} }
+
+    function catalogName(providerId) {
+      if (Date.now() - catalogCache.at > 60_000) return undefined
+      return catalogCache.byId[providerId]
+    }
+
+    /** Refresh the provider display-name cache from the settings API. */
+    async function primeCatalog() {
+      try {
+        const response = await fetch(API + '/state', { headers: { accept: 'application/json' } })
+        if (!response.ok) return
+        const next = await response.json()
+        const byId = {}
+        for (const group of Array.isArray(next?.catalog) ? next.catalog : []) {
+          if (typeof group?.id === 'string' && typeof group?.name === 'string') byId[group.id] = group.name
+        }
+        catalogCache = { at: Date.now(), byId }
+      } catch {
+        // The badge falls back to the raw provider id.
+      }
+    }
+
     function apply(ctx) {
       localeService = ctx.get('locale') ?? null
 
@@ -603,6 +705,14 @@ window.__ModuleLoader__.load({
           RotationCard,
         ),
       )
+
+      // The composer's inline model label: shows which route actually served the
+      // last request. Registered on its own so the settings card and the badge
+      // can be mounted or fail independently.
+      ctx.slots.inject(MODEL_LABEL_SLOT, () => {
+        void primeCatalog()
+        return ctx.slots.register({ name: MODEL_LABEL_SLOT, id: 'model-rotation-route' }, RouteBadge)
+      })
     }
 
     return {
