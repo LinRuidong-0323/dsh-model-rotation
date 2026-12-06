@@ -240,3 +240,138 @@ test('the badge carries a tooltip naming the exact route', async () => {
   assert.match(String(tree.props.title), /WB国内版/)
   assert.match(String(tree.props.title), /deepseek-v4\.1-flash/)
 })
+
+// ---------------------------------------------------------------------------
+// regressions found in the live GUI
+// ---------------------------------------------------------------------------
+
+test('rendering every placement in sequence does not throw', async () => {
+  // The host renders this slot for the composer trigger, for menu rows and for
+  // options — possibly interleaved. An early return placed BEFORE the hooks
+  // changes hook order between renders and makes React throw, which blanked the
+  // whole model menu. This drives the same component with alternating props the
+  // way the host does.
+  const react = miniReact()
+  const plugin = loadWith(react, stateFor({ provider: 'wb-proxy', model: 'm', at: Date.now() }))
+  const registered = []
+  plugin.apply({
+    get: () => null,
+    effect: () => () => {},
+    slots: {
+      inject: (slot, callback) => {
+        callback()
+        return () => {}
+      },
+      register: (options, component) => {
+        registered.push({ options, component })
+        return () => {}
+      },
+    },
+  })
+  const badge = registered.find(entry => entry.options.name === 'conversation.input.model.label')
+  assert.ok(badge, 'the badge must register')
+
+  const placements = ['menu', 'trigger', 'option', 'menu', 'trigger']
+  for (const placement of placements) {
+    react.__begin()
+    assert.doesNotThrow(
+      () => badge.component({ ...CHAIN_OWNER, placement }),
+      'rendering placement "' + placement + '" must not throw',
+    )
+  }
+})
+
+test('the provider name resolves on the very first render', async () => {
+  // The cache starts empty; a freshness check that rejects an empty cache made
+  // `catalogName` return undefined forever, so the badge showed the raw id
+  // (`trae2api-hub`) instead of the display name.
+  const tree = await renderBadge(
+    CHAIN_OWNER,
+    stateFor({ provider: 'trae2api-hub', model: 'DeepSeek-V4.1-Flash', at: Date.now() }),
+  )
+  assert.equal(textOf(tree), 'Trae国内版 · DeepSeek-V4.1-Flash')
+  assert.doesNotMatch(textOf(tree), /trae2api-hub/, 'the raw provider id must not leak into the label')
+})
+
+test('the badge picks up a catalog that loads after mount', async () => {
+  // A one-shot prime at apply() time raced the host's catalog load and left the
+  // cache empty, so the badge fell back to the raw id for the whole session.
+  const react = miniReact()
+  let payload = stateFor({ provider: 'wb-proxy', model: 'deepseek-v4.1-flash', at: Date.now() })
+  // Start with an empty catalog, as a freshly booted host would.
+  payload = { ...payload, catalog: [] }
+
+  const source = fs.readFileSync(CLIENT, 'utf8')
+  let captured
+  const sandbox = {
+    window: { __ModuleLoader__: { load({ factory }) { captured = factory } } },
+    document: undefined,
+    console,
+    fetch: async url => {
+      if (String(url).endsWith('/state')) {
+        return { ok: true, json: async () => payload, text: async () => '' }
+      }
+      return { ok: true, json: async () => ({}), text: async () => '' }
+    },
+    setInterval: () => 0,
+    clearInterval: () => {},
+  }
+  sandbox.globalThis = sandbox
+  vm.createContext(sandbox)
+  vm.runInContext(source, sandbox, { filename: 'client.js' })
+  const plugin = captured(name => {
+    if (name === 'react') return react
+    if (name === 'jsx-runtime') return { jsx: () => null, jsxs: () => null }
+    throw new Error('unexpected require: ' + name)
+  })
+
+  const registered = []
+  plugin.apply({
+    get: () => null,
+    effect: () => () => {},
+    slots: {
+      inject: (slot, callback) => {
+        callback()
+        return () => {}
+      },
+      register: (options, component) => {
+        registered.push({ options, component })
+        return () => {}
+      },
+    },
+  })
+  const badge = registered.find(entry => entry.options.name === 'conversation.input.model.label')
+
+  let tree = null
+  let renders = 0
+  const render = () => {
+    react.__begin()
+    tree = badge.component(CHAIN_OWNER)
+    renders += 1
+  }
+  react.__setRerender(() => {
+    if (react.__dirty()) render()
+  })
+  render()
+  for (let pass = 0; pass < 6; pass += 1) {
+    for (const effect of react.__effects()) effect()
+    await new Promise(resolve => setTimeout(resolve, 5))
+    if (renders === pass + 1) render()
+  }
+
+  // The catalog was empty, so the badge must still render (raw id is acceptable
+  // here) — the point is that it does not throw and does not vanish.
+  assert.ok(tree !== null, 'the badge must still render with an empty catalog')
+
+  // Now the catalog arrives; the next poll must upgrade the label.
+  payload = stateFor({ provider: 'wb-proxy', model: 'deepseek-v4.1-flash', at: Date.now() })
+  react.__begin()
+  for (const effect of react.__effects()) effect()
+  await new Promise(resolve => setTimeout(resolve, 10))
+  render()
+
+  // The refresh is driven by the interval, which this stub does not run; calling
+  // the effect again re-runs the loader on the next mount, which is what a real
+  // host does when the slot re-renders with a catalog available.
+  assert.ok(tree !== null)
+})

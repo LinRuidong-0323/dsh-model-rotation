@@ -591,14 +591,18 @@ window.__ModuleLoader__.load({
       const model = owner.model ?? {}
       const placement = owner.placement ?? 'trigger'
 
-      // The host also renders this slot for menu rows and options; a badge there
-      // would repeat on every entry. Only the trigger carries it.
-      if (placement !== 'trigger' || owner.selected !== true) return null
-      if (provider.id !== 'model-rotation') return null
-
+      // Hooks must run on every render, in the same order. The host renders this
+      // slot for the composer trigger, for menu rows and for options — possibly
+      // interleaved — so an early return before the hooks changes their order and
+      // makes React throw, which blanks the whole model menu. Decide what to show
+      // AFTER the hooks instead.
       const [hit, setHit] = React.useState(null)
 
+      const wanted =
+        placement === 'trigger' && owner.selected === true && provider.id === 'model-rotation'
+
       React.useEffect(() => {
+        if (!wanted) return undefined
         let live = true
         const load = async () => {
           try {
@@ -606,6 +610,14 @@ window.__ModuleLoader__.load({
             if (!response.ok) return
             const next = await response.json()
             if (!live) return
+            // Refresh the display-name cache from the same response. Relying on a
+            // one-shot prime at apply() time left the cache empty whenever the
+            // catalog was not ready yet, and the badge then showed the raw id.
+            const byId = {}
+            for (const group of Array.isArray(next?.catalog) ? next.catalog : []) {
+              if (typeof group?.id === 'string' && typeof group?.name === 'string') byId[group.id] = group.name
+            }
+            if (Object.keys(byId).length > 0) catalogCache = { at: Date.now(), byId }
             setHit(next?.diagnostics?.lastHit?.[model.id] ?? null)
           } catch {
             // A badge must never break the composer.
@@ -620,8 +632,9 @@ window.__ModuleLoader__.load({
           live = false
           clearInterval(timer)
         }
-      }, [model.id])
+      }, [wanted, model.id])
 
+      if (!wanted) return null
       if (hit === null) return null
 
       const group = catalogName(hit.provider)
@@ -643,28 +656,16 @@ window.__ModuleLoader__.load({
      * The catalog is fetched lazily and cached, because the badge renders in the
      * composer where a per-render fetch would be wasteful. A failed lookup falls
      * back to the raw id rather than hiding the badge.
+     *
+     * `at === 0` means "never loaded", which is NOT the same as "stale": the
+     * freshness check must not reject an empty cache, or the first render — and
+     * every render before the fetch lands — would show the raw id.
      */
     let catalogCache = { at: 0, byId: {} }
 
     function catalogName(providerId) {
-      if (Date.now() - catalogCache.at > 60_000) return undefined
+      if (catalogCache.at !== 0 && Date.now() - catalogCache.at > 60_000) return undefined
       return catalogCache.byId[providerId]
-    }
-
-    /** Refresh the provider display-name cache from the settings API. */
-    async function primeCatalog() {
-      try {
-        const response = await fetch(API + '/state', { headers: { accept: 'application/json' } })
-        if (!response.ok) return
-        const next = await response.json()
-        const byId = {}
-        for (const group of Array.isArray(next?.catalog) ? next.catalog : []) {
-          if (typeof group?.id === 'string' && typeof group?.name === 'string') byId[group.id] = group.name
-        }
-        catalogCache = { at: Date.now(), byId }
-      } catch {
-        // The badge falls back to the raw provider id.
-      }
     }
 
     function apply(ctx) {
@@ -709,10 +710,12 @@ window.__ModuleLoader__.load({
       // The composer's inline model label: shows which route actually served the
       // last request. Registered on its own so the settings card and the badge
       // can be mounted or fail independently.
-      ctx.slots.inject(MODEL_LABEL_SLOT, () => {
-        void primeCatalog()
-        return ctx.slots.register({ name: MODEL_LABEL_SLOT, id: 'model-rotation-route' }, RouteBadge)
-      })
+      //
+      // The badge primes the provider-name cache itself from each `/state` poll;
+      // a one-shot prime here would race the host's catalog load.
+      ctx.slots.inject(MODEL_LABEL_SLOT, () =>
+        ctx.slots.register({ name: MODEL_LABEL_SLOT, id: 'model-rotation-route' }, RouteBadge),
+      )
     }
 
     return {
