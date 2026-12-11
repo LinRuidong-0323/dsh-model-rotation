@@ -227,7 +227,15 @@ export function runAttempt(stream, options = {}) {
   const failureOutcome = reason => {
     const code = codeOf(reason) ?? 'UNKNOWN'
     const message = reason?.failure?.message ?? reason?.message
-    return { kind: 'failed', code, message: typeof message === 'string' ? message : undefined }
+    // Keep the upstream failure object so a caller can forward the facts the host
+    // acts on — `offloadImages` in particular. Rebuilding the failure from
+    // code+message alone disabled the host's image-offload recovery.
+    return {
+      kind: 'failed',
+      code,
+      message: typeof message === 'string' ? message : undefined,
+      failure: reason?.failure,
+    }
   }
 
   const chunks = (async function* () {

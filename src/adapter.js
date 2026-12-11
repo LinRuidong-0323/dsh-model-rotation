@@ -319,6 +319,9 @@ export class RotationAdapter {
     const tried = []
     const skipped = []
     let lastCode
+    // The most recent upstream failure object, forwarded to the terminal chunk so
+    // the host can act on fields like `offloadImages`.
+    let lastFailure
 
     for (let index = 0; index < routes.length; index += 1) {
       const route = routes[index]
@@ -482,6 +485,10 @@ export class RotationAdapter {
 
       tried.push({ route, code: outcome.code, message: outcome.message })
       lastCode = outcome.code
+      // Keep the last upstream failure so the terminal chunk can forward the
+      // facts the host acts on (`offloadImages`). The summary path below reports
+      // every route, but the recovery only needs the most recent one.
+      lastFailure = outcome.failure
       // Only retryable failures earn a cooldown: a terminal one (AUTH, bad
       // request) would fail identically on the next turn, and holding the route
       // out would hide the real problem instead of fixing it.
@@ -498,13 +505,17 @@ export class RotationAdapter {
       // failure instead: the turn is genuinely broken.
       if (committed) {
         this.#reportFailure(chainId, tried, skipped, outcome.code, { startedAt: walkStarted })
-        yield finishError(outcome.code ?? 'UNKNOWN', outcome.message ?? 'route failed after emitting output')
+        yield finishError(
+          outcome.code ?? 'UNKNOWN',
+          outcome.message ?? 'route failed after emitting output',
+          outcome.failure,
+        )
         return
       }
 
       if (!shouldFailover(outcome.code)) {
         this.#reportFailure(chainId, tried, skipped, outcome.code, { startedAt: walkStarted })
-        yield finishError(outcome.code ?? 'UNKNOWN', outcome.message ?? 'route failed')
+        yield finishError(outcome.code ?? 'UNKNOWN', outcome.message ?? 'route failed', outcome.failure)
         return
       }
 
@@ -518,6 +529,7 @@ export class RotationAdapter {
     yield finishError(
       lastCode ?? 'UNKNOWN',
       summarizeFailure(chainId, tried, skipped, { inputTokens: need.inputTokens }),
+      lastFailure,
     )
   }
 
@@ -629,9 +641,37 @@ export class RotationAdapter {
   }
 }
 
-/** Build one terminal error chunk. */
-function finishError(code, message) {
-  return { type: 'finish', reason: { kind: 'error', failure: { code, message } } }
+/**
+ * The failure fields the host recognises, in its own validation order.
+ *
+ * `dsh-llm`'s `failureSnapshot` accepts exactly these and drops everything else.
+ * A terminal chunk this plugin builds must carry them through unchanged: the host
+ * acts on `offloadImages` (it offloads that many images and retries) and reports
+ * `status`/`requestId` to the user. Rebuilding a failure as `{code, message}`
+ * silently disabled the image-offload recovery, because the host's listener
+ * bails out when `offloadImages` is undefined.
+ */
+const FAILURE_FIELDS = Object.freeze(['status', 'providerRetryAfterMs', 'requestId', 'offloadImages'])
+
+/**
+ * Build one terminal error chunk.
+ *
+ * @param {string} code - the failure code.
+ * @param {string} message - the human-readable failure message.
+ * @param {object} [source] - the upstream failure or error to copy extra facts from.
+ * @returns {object} a finish chunk.
+ */
+function finishError(code, message, source) {
+  const failure = { code, message }
+  if (source !== null && typeof source === 'object') {
+    // Accept both a bare failure object and an error carrying `.failure`.
+    const from = source.failure !== null && typeof source.failure === 'object' ? source.failure : source
+    for (const field of FAILURE_FIELDS) {
+      const value = from[field]
+      if (value !== undefined) failure[field] = value
+    }
+  }
+  return { type: 'finish', reason: { kind: 'error', failure } }
 }
 
 /**

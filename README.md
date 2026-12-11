@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.2.10，已安装并在生产 profile 中日常使用。**
-> 186 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 190 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -109,7 +109,7 @@ dsh-model-rotation/
     ├── lifecycle.test.js          168 行   9 项：挂载/卸载、重载隔离
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
-    ├── rotation.test.js          1417 行  91 项：核心语义
+    ├── rotation.test.js          1535 行  95 项：核心语义
     └── route-badge.test.js        390 行  13 项：undefined
 ```
 
@@ -181,7 +181,7 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 186 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 190 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
@@ -286,6 +286,40 @@ if (hit === null) return defaultLabel
 会让首次调用就返回 `undefined`，徽标永远显示原始 id。
 
 **这三条都有回归测试守着**（`test/route-badge.test.js`）。
+
+### 3.5.4 终端 chunk 必须保留上游 failure 的结构化字段
+
+宿主的 `LlmFailure` 不只带 `code` 和 `message`，还有四个字段供上层使用：
+
+| 字段 | 宿主用它做什么 |
+|---|---|
+| `status` | 报错时展示 HTTP 状态 |
+| `providerRetryAfterMs` | 上游建议的重试等待 |
+| `requestId` | 报 bug 时定位上游请求 |
+| **`offloadImages`** | **`dsh-compaction-image-offload` 据此决定 offload 几张图** |
+
+**重建错误时只保留 `code` + `message` 会破坏这些语义。** 实际案例：
+`IMAGE_OFFLOAD_REQUIRED` 带 `offloadImages: 10`，插件削掉该字段后，宿主的恢复
+监听器看到 `offloadImages === undefined` 直接放弃，于是同一个超预算的历史被反复
+重试、永远无法恢复。
+
+正确做法是白名单透传：
+
+```js
+const FAILURE_FIELDS = ['status', 'providerRetryAfterMs', 'requestId', 'offloadImages']
+
+function finishError(code, message, source) {
+  const failure = { code, message }
+  const from = source?.failure ?? source
+  for (const field of FAILURE_FIELDS) {
+    if (from?.[field] !== undefined) failure[field] = from[field]
+  }
+  return { type: 'finish', reason: { kind: 'error', failure } }
+}
+```
+
+**用白名单而不是展开整个对象**：上游可能带任意字段，只转发宿主明确认可的，避免把
+无关数据写进会话日志。有 4 项测试守着（含"不产生多余字段"）。
 
 ### 3.6 错误策略（目标第 5 项）
 
@@ -423,7 +457,7 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 186/186
+### 4.1 单元测试 190/190
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'

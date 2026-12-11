@@ -235,6 +235,124 @@ test('a dispatch-time prepared-call failure falls over to the next route', async
   cleanup()
 })
 
+// ---------------------------------------------------------------------------
+// failure facts the host acts on
+// ---------------------------------------------------------------------------
+
+test('a terminal chunk keeps offloadImages so the host can recover', async () => {
+  // `dsh-compaction-image-offload` listens on agent/request-error and bails out
+  // when `failure.offloadImages` is undefined:
+  //
+  //   if (failure.code !== IMAGE_OFFLOAD_REQUIRED_CODE || failure.offloadImages === undefined)
+  //     return next()
+  //
+  // Rebuilding the failure as {code, message} silently disabled that recovery, so
+  // the same oversized history was retried forever with no offload ever recorded.
+  const llm = fakeLlm({
+    'p1/a': {
+      chunks: [
+        {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: {
+              code: 'IMAGE_OFFLOAD_REQUIRED',
+              message: 'pi-ai request images exceed the route image budget; 10 more oldest occurrence(s) must be offloaded.',
+              offloadImages: 10,
+            },
+          },
+        },
+      ],
+    },
+  })
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: [{ provider: 'p1', model: 'a' }] }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
+
+  const failure = chunks.at(-1)?.reason?.failure
+  assert.equal(failure?.code, 'IMAGE_OFFLOAD_REQUIRED')
+  assert.equal(failure?.offloadImages, 10, 'the count the host needs must survive')
+  cleanup()
+})
+
+test('the other recognised failure facts survive too', async () => {
+  // The host's `failureSnapshot` accepts status, providerRetryAfterMs, requestId
+  // and offloadImages beside code/message. A terminal chunk must not drop them:
+  // `status` and `requestId` are what the user sees when reporting a failure.
+  const llm = fakeLlm({
+    'p1/a': {
+      chunks: [
+        {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: {
+              code: 'SERVER',
+              message: 'upstream exploded',
+              status: 502,
+              providerRetryAfterMs: 1500,
+              requestId: 'req-abc',
+            },
+          },
+        },
+      ],
+    },
+  })
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: [{ provider: 'p1', model: 'a' }] }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
+
+  const failure = chunks.at(-1)?.reason?.failure
+  assert.equal(failure?.status, 502)
+  assert.equal(failure?.providerRetryAfterMs, 1500)
+  assert.equal(failure?.requestId, 'req-abc')
+  cleanup()
+})
+
+test('a failure without extra facts still produces a clean chunk', async () => {
+  // The common case must not grow stray keys.
+  const llm = fakeLlm({
+    'p1/a': { chunks: [{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH' } } }] },
+  })
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: [{ provider: 'p1', model: 'a' }] }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
+
+  const failure = chunks.at(-1)?.reason?.failure
+  assert.deepEqual(Object.keys(failure).sort(), ['code', 'message'])
+  cleanup()
+})
+
+test('the summary path forwards the last failure facts', async () => {
+  // When every route fails in a retryable way the chunk reports the summary, but
+  // it must still carry the last upstream failure's facts.
+  const llm = fakeLlm({
+    'p1/a': {
+      chunks: [
+        {
+          type: 'finish',
+          reason: {
+            kind: 'error',
+            failure: { code: 'IMAGE_OFFLOAD_REQUIRED', message: 'too many images', offloadImages: 4 },
+          },
+        },
+      ],
+    },
+  })
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: [{ provider: 'p1', model: 'a' }] }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
+
+  const failure = chunks.at(-1)?.reason?.failure
+  assert.equal(failure?.code, 'IMAGE_OFFLOAD_REQUIRED')
+  assert.equal(failure?.offloadImages, 4, 'the summary chunk must keep the recovery hint')
+  cleanup()
+})
+
 test('buildChain puts the requested route first and drops duplicates', () => {  const chain = buildChain(
     { provider: 'p1', model: 'm1' },
     [
