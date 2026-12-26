@@ -172,31 +172,16 @@ export function requirementsOf(options) {
 }
 
 /**
- * The reasoning levels this plugin offers, weakest first.
+ * Ordering used when sorting offered levels; unknown ids sort last.
  *
- * The providers behind a chain declare up to seven levels (`off`/`minimal`/`low`/
- * `medium`/`high`/`xhigh`/`max`), but exposing all of them makes the menu long
- * without adding decisions worth making. Three levels cover the real choice:
- *
- * - `off`  — 关闭：the route stops thinking. Only a route that declares `off`
- *   accepts it; a route that declares no reasoning vocabulary rejects any
- *   explicit effort at the host, so it is filtered out by the capability gate.
- * - `high` — the provider's own default effort. Listed explicitly as well, so the
- *   menu still offers it after the user has picked `max`.
- * - `max`  — the deepest reasoning a route can do.
- *
- * `default` is NOT in this list. The host synthesizes a "provider default" entry
- * (`effort: undefined`) whenever `defaultEffort` is absent, which is exactly the
- * behaviour wanted here: pick "default" and the route decides for itself. Faking a
- * level named `default` would instead send a literal id no provider declares.
+ * Every level a route declares is offered, so this is only a display order:
+ * `off` first, then progressively deeper reasoning, with `xhigh` between
+ * `high` and `max` (the seven-level vocabulary some providers use).
  */
-const OFFERED_EFFORTS = Object.freeze(['off', 'high', 'max'])
+const EFFORT_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 /** Display names that should not use the host catalog's English spelling. */
 const EFFORT_DISPLAY_NAMES = Object.freeze({ off: '关闭' })
-
-/** Ordering used when sorting offered levels; unknown ids sort last. */
-const EFFORT_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'max'])
 
 /** @param {string} id - an effort id. @returns {number} its sort rank. */
 function effortRank(id) {
@@ -210,12 +195,14 @@ function effortRank(id) {
  * The chain is presented to the host as a single model, so it needs a single
  * effort list. Three rules shape the answer:
  *
- * - **Only the offered levels survive.** A provider's `minimal`/`low`/`medium`/
- *   `xhigh` are filtered out, so the menu shows `默认 / 关闭 / high / max`.
+ * - **Every level a route declares is kept.** The menu mirrors the provider's
+ *   own API vocabulary (`off`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`),
+ *   so a user who wants a lower level can still pick it. Filtering levels out
+ *   here would hide real choices the API supports.
  * - **The union across routes, not the intersection.** The dispatcher validates a
  *   requested effort against this list BEFORE the walk runs, so an intersection
- *   would hide `max` when one route lacks it. The capability gate then routes the
- *   request to a route that actually declares the level.
+ *   would hide a level when one route lacks it. The capability gate then routes
+ *   the request to a route that actually declares the level.
  * - **`defaultEffort` is deliberately absent.** Leaving it out is what makes the
  *   host add its "provider default" entry; setting it would preselect that level
  *   and remove the entry.
@@ -223,7 +210,7 @@ function effortRank(id) {
  * @param {Array<{efforts?: Array<{id: string, name?: string}>}>} infos
  *   - resolved route metadata, in chain order.
  * @returns {{efforts: Array<{id: string, name: string}>} | undefined}
- *   the chain vocabulary, or undefined when no route offers any of the levels.
+ *   the chain vocabulary, or undefined when no route declares any level.
  */
 export function reasoningOf(infos) {
   const byId = new Map()
@@ -235,7 +222,6 @@ export function reasoningOf(infos) {
     anyDeclared = true
     for (const effort of efforts) {
       if (typeof effort?.id !== 'string' || effort.id === '') continue
-      if (!OFFERED_EFFORTS.includes(effort.id)) continue
       // First name wins: a later route's label for the same id must not override
       // the one already shown, so the menu does not change with route order.
       if (!byId.has(effort.id)) {

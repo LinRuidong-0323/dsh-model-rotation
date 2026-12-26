@@ -1091,15 +1091,23 @@ const EFFORT_ROUTES = [
   { provider: 'p2', model: 'b' },
 ]
 
-test('the chain offers off, high and max, as a union across routes', () => {
-  // Providers declare up to seven levels, but the menu is deliberately narrowed.
-  // The union matters: the dispatcher validates against this list BEFORE the walk,
-  // so an intersection would hide `max` whenever one route lacks it.
+test('the chain offers every level its routes declare, as a union', () => {
+  // The menu mirrors the provider API vocabulary; nothing is filtered out, so a
+  // user who wants a lower level can still pick it. The union matters: the
+  // dispatcher validates against this list BEFORE the walk, so an intersection
+  // would hide a level whenever one route lacks it.
   const merged = reasoningOf([
     { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }] },
     { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
   ])
-  assert.deepEqual(merged.efforts.map(effort => effort.id), ['off', 'high', 'max'])
+  assert.deepEqual(merged.efforts.map(effort => effort.id), ['off', 'low', 'medium', 'high', 'max'])
+})
+
+test('a seven-level vocabulary keeps xhigh in order', () => {
+  const merged = reasoningOf([
+    { efforts: [{ id: 'max' }, { id: 'xhigh' }, { id: 'high' }, { id: 'off' }] },
+  ])
+  assert.deepEqual(merged.efforts.map(effort => effort.id), ['off', 'high', 'xhigh', 'max'])
 })
 
 test('off is labelled 关闭 in the menu', () => {
@@ -1112,7 +1120,7 @@ test('off is labelled 关闭 in the menu', () => {
 
 test('a route that only supports high still yields a usable menu', () => {
   const merged = reasoningOf([{ efforts: [{ id: 'low' }, { id: 'high' }] }])
-  assert.deepEqual(merged.efforts.map(effort => effort.id), ['high'])
+  assert.deepEqual(merged.efforts.map(effort => effort.id), ['low', 'high'])
 })
 
 test('the chain never sets defaultEffort', () => {
@@ -1126,22 +1134,22 @@ test('the chain never sets defaultEffort', () => {
 })
 
 test('a chain exposes only the levels its routes offer', () => {
-  // Filtering must not fabricate a menu out of levels we do not offer.
+  // The menu is the union of declarations; it must not fabricate levels no
+  // route declared.
   const offOnly = reasoningOf([{ efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }] }])
-  assert.deepEqual(offOnly.efforts.map(effort => effort.id), ['off'])
-  assert.equal(reasoningOf([{ efforts: [{ id: 'low' }, { id: 'medium' }] }]), undefined)
+  assert.deepEqual(offOnly.efforts.map(effort => effort.id), ['off', 'low', 'medium'])
   assert.equal(reasoningOf([{}, {}]), undefined)
   assert.equal(reasoningOf([]), undefined)
 })
 
-test('resolveModel exposes off, high and max for the chain', async () => {
+test('resolveModel exposes the full declared vocabulary for the chain', async () => {
   const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
     'p1/a': { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }, { id: 'max' }] },
     'p2/b': { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
   })
   const resolved = await adapter.resolveModel(ROUTER_PROVIDER, 'main')
   assert.ok(resolved.reasoning, 'the chain must declare reasoning so the host shows a picker')
-  assert.deepEqual(resolved.reasoning.efforts.map(effort => effort.id), ['off', 'high', 'max'])
+  assert.deepEqual(resolved.reasoning.efforts.map(effort => effort.id), ['off', 'low', 'high', 'max'])
   assert.equal('defaultEffort' in resolved.reasoning, false, 'absent so the host adds 默认')
   cleanup()
 })
@@ -1154,7 +1162,7 @@ test('listModels declares the same reasoning vocabulary', async () => {
     'p2/b': { efforts: [{ id: 'low' }, { id: 'max' }, { id: 'high' }] },
   })
   const listed = (await adapter.listModels())[0]
-  assert.deepEqual(listed.reasoning.efforts.map(effort => effort.id), ['high', 'max'])
+  assert.deepEqual(listed.reasoning.efforts.map(effort => effort.id), ['low', 'high', 'max'])
   cleanup()
 })
 

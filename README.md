@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.3.5，已安装并在生产 profile 中日常使用。**
-> 205 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 206 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -111,7 +111,7 @@ dsh-model-rotation/
     ├── messages.test.js                    11 项：中文错误文案、网关 503 识别
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
-    ├── rotation.test.js          1535 行  95 项：核心语义
+    ├── rotation.test.js          1535 行  100 项：核心语义
     └── route-badge.test.js        390 行  13 项：undefined
 ```
 
@@ -183,18 +183,18 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 205 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 206 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
-链在模型选择器里会显示一个推理强度下拉，选项为 **默认 / 关闭 / high / max**。
+链在模型选择器里会显示一个推理强度下拉，选项为 **默认 + 链上路由声明的全部档位**
+（例如 `默认 / 关闭 / low / medium / high / xhigh / max`，取决于路由声明）。
 
 | 选项 | 含义 | 实际发送 |
 |---|---|---|
 | 默认 | 不指定，由 provider 自己决定 | 不发送 `reasoningEffort` |
 | 关闭 | 关闭思考（`off`，显示名「关闭」） | `reasoningEffort: 'off'` |
-| high | provider 的默认强度 | `reasoningEffort: 'high'` |
-| max | 路由能给出的最深推理 | `reasoningEffort: 'max'` |
+| 其余档位 | 路由声明的 API 档位（`minimal` / `low` / `medium` / `high` / `xhigh` / `max`） | 对应档位 id |
 
 **「默认」这一项是宿主自己加的，插件不伪造它。** 宿主的菜单构造逻辑是：
 
@@ -211,9 +211,9 @@ effortChoices = [
 如果伪造一个 id 叫 `default` 的档位，会把 `"default"` 这个字符串发给 provider，
 而没有任何 provider 认这个 id。
 
-**只暴露 off / high / max。** provider 通常声明五到七档（`off`/`minimal`/`low`/
-`medium`/`high`/`xhigh`/`max`），全部列出会让菜单变长而不增加有效选择。
-`off` 只在链上有路由声明它时才出现；显示名固定为「关闭」。
+**菜单档位来自 API 声明本身，不做裁剪。** provider 声明哪些档位（`off`/`minimal`/
+`low`/`medium`/`high`/`xhigh`/`max`），菜单就列哪些，这样需要低推理等级时也能选到。
+`off` 的显示名固定为「关闭」。排序按 `EFFORT_ORDER`，未知 id 排在最后。
 
 **为什么是并集而不是交集。** 一条链的不同路由支持的档位不同（比如
 `trae2api-hub` 有 5 档，`wb-proxy` 只有 3 档）。宿主会在遍历开始**之前**用这个列表
@@ -493,7 +493,7 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 205/205
+### 4.1 单元测试 206/206
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
@@ -511,7 +511,7 @@ node --test test/cache.test.js test/card-render.test.js test/client.test.js test
 | `messages.test.js` | 11 | 中文错误文案、网关 503 识别 |
 | `move-bar.test.js` | 10 | undefined |
 | `retry-boundary.test.js` | 7 | 与 llm-retry 边界 |
-| `rotation.test.js` | 99 | 核心语义 |
+| `rotation.test.js` | 100 | 核心语义 |
 | `route-badge.test.js` | 13 | undefined |
 
 ### 4.2 隔离端到端 47/47
