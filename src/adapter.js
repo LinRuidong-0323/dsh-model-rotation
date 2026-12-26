@@ -25,6 +25,7 @@ import { reasoningOf, requirementsOf, routeCanServe, routeSupportsEffort } from 
 import { ROUTER_PROVIDER } from './config.js'
 import { buildChain, shouldFailover } from './chain.js'
 import { CooldownTable } from './cooldown.js'
+import { describeFailure, formatFailure } from './messages.js'
 
 /** How long resolved model metadata is reused, in milliseconds. */
 const INFO_TTL_MS = 30_000
@@ -62,7 +63,7 @@ function delay(ms, signal) {
 function withTimeout(promise, ms, label) {
   if (!(ms > 0)) return promise
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    const timer = setTimeout(() => reject(new Error(`${label} 超时（${ms}ms）`)), ms)
     promise.then(
       value => {
         clearTimeout(timer)
@@ -297,13 +298,13 @@ export class RotationAdapter {
     const signal = options?.signal
 
     if (chain === undefined) {
-      yield finishError('UNKNOWN_MODEL', `unknown rotation chain "${chainId}"`)
+      yield finishError('UNKNOWN_MODEL', `未知轮换链「${chainId}」`)
       return
     }
 
     const ordered = buildChain({ provider: chainId, model: chainId }, chain.routes, { includeRequested: false })
     if (ordered.length === 0) {
-      yield finishError('UNKNOWN_MODEL', `rotation chain "${chainId}" has no routes`)
+      yield finishError('UNKNOWN_MODEL', `轮换链「${chainId}」没有配置任何路由`)
       return
     }
 
@@ -338,7 +339,7 @@ export class RotationAdapter {
       const verdict = routeCanServe(info, need)
       if (!verdict.ok) {
         skipped.push({ route, reason: verdict.reason })
-        this.#log.info?.(`model-rotation: skipping ${label}: ${verdict.reason}`)
+        this.#log.info?.(`model-rotation: 跳过 ${label}：${verdict.reason}`)
         continue
       }
 
@@ -349,7 +350,7 @@ export class RotationAdapter {
       const effortVerdict = routeSupportsEffort(info, options?.reasoningEffort)
       if (!effortVerdict.ok) {
         skipped.push({ route, reason: effortVerdict.reason })
-        this.#log.info?.(`model-rotation: skipping ${label}: ${effortVerdict.reason}`)
+        this.#log.info?.(`model-rotation: 跳过 ${label}：${effortVerdict.reason}`)
         continue
       }
 
@@ -377,10 +378,10 @@ export class RotationAdapter {
         this.#hooks.onAttemptEnd?.()
         const code = codeOf(error)
         tried.push({ route, code, message: describe(error) })
-        this.#log.warn?.(`model-rotation: ${label} could not be prepared (${code ?? 'unknown'}): ${describe(error)}`)
+        this.#log.warn?.(`model-rotation: ${label} 准备失败（${code ?? 'unknown'}）：${describe(error)}`)
         if (!shouldFailover(code)) {
           this.#reportFailure(chainId, tried, skipped, code, { startedAt: walkStarted })
-          yield finishError(code ?? 'UNKNOWN', describe(error))
+          yield finishError(code ?? 'UNKNOWN', formatFailure(code, describe(error), route.provider))
           return
         }
         lastCode = code
@@ -389,7 +390,7 @@ export class RotationAdapter {
       }
 
       if (prepared === undefined) {
-        tried.push({ route, code: 'NO_ADAPTER', message: 'route is not available' })
+        tried.push({ route, code: 'NO_ADAPTER', message: '该路由当前不可用' })
         lastCode = 'NO_ADAPTER'
         continue
       }
@@ -427,10 +428,10 @@ export class RotationAdapter {
       } catch (error) {
         const code = codeOf(error)
         tried.push({ route, code, message: describe(error) })
-        this.#log.warn?.(`model-rotation: ${label} refused dispatch (${code ?? 'unknown'}): ${describe(error)}`)
+        this.#log.warn?.(`model-rotation: ${label} 派发失败（${code ?? 'unknown'}）：${describe(error)}`)
         if (!shouldFailover(code)) {
           this.#reportFailure(chainId, tried, skipped, code, { startedAt: walkStarted })
-          yield finishError(code ?? 'UNKNOWN', describe(error))
+          yield finishError(code ?? 'UNKNOWN', formatFailure(code, describe(error), route.provider))
           return
         }
         lastCode = code
@@ -471,7 +472,7 @@ export class RotationAdapter {
       if (outcome.kind === 'answer') {
         // The route answered, so any earlier cooldown is stale.
         this.#cooldown.succeed(route)
-        this.#log.info?.(`model-rotation: ${chainId} served by ${label} in ${elapsed}ms`)
+        this.#log.info?.(`model-rotation: ${chainId} 由 ${label} 应答，耗时 ${elapsed}ms`)
         this.#requestLog?.record({
           chainId,
           provider: route.provider,
@@ -494,10 +495,10 @@ export class RotationAdapter {
       // out would hide the real problem instead of fixing it.
       if (shouldFailover(outcome.code)) {
         const held = this.#cooldown.fail(route)
-        this.#log.info?.(`model-rotation: ${label} cooling down for ${Math.round(held / 1000)}s`)
+        this.#log.info?.(`model-rotation: ${label} 进入冷却 ${Math.round(held / 1000)}s`)
       }
       this.#log.warn?.(
-        `model-rotation: ${label} failed (${outcome.code ?? 'unknown'}): ${outcome.message ?? ''}`,
+        `model-rotation: ${label} 失败（${outcome.code ?? 'unknown'}）：${outcome.message ?? ''}`,
       )
 
       // After commit the reader has already seen output from this route, so
@@ -507,7 +508,7 @@ export class RotationAdapter {
         this.#reportFailure(chainId, tried, skipped, outcome.code, { startedAt: walkStarted })
         yield finishError(
           outcome.code ?? 'UNKNOWN',
-          outcome.message ?? 'route failed after emitting output',
+          formatFailure(outcome.code, outcome.message, route.provider),
           outcome.failure,
         )
         return
@@ -515,7 +516,11 @@ export class RotationAdapter {
 
       if (!shouldFailover(outcome.code)) {
         this.#reportFailure(chainId, tried, skipped, outcome.code, { startedAt: walkStarted })
-        yield finishError(outcome.code ?? 'UNKNOWN', outcome.message ?? 'route failed', outcome.failure)
+        yield finishError(
+          outcome.code ?? 'UNKNOWN',
+          formatFailure(outcome.code, outcome.message, route.provider),
+          outcome.failure,
+        )
         return
       }
 
@@ -722,13 +727,16 @@ function contextWindowHint(inputTokens) {
 function summarizeFailure(chainId, tried, skipped, detail = {}) {
   const parts = []
   for (const entry of tried) {
-    parts.push(`${entry.route.provider}/${entry.route.model}: ${entry.code ?? 'unknown'}`)
+    const provider = entry.route.provider
+    parts.push(
+      `${provider}/${entry.route.model}：${describeFailure(entry.code, entry.message, provider)}`,
+    )
   }
   for (const entry of skipped) {
-    parts.push(`${entry.route.provider}/${entry.route.model}: skipped (${entry.reason})`)
+    parts.push(`${entry.route.provider}/${entry.route.model}：已跳过（${entry.reason}）`)
   }
-  if (parts.length === 0) return `rotation chain "${chainId}" has no usable route`
-  const summary = `every route in chain "${chainId}" failed — ${parts.join('; ')}`
+  if (parts.length === 0) return `轮换链「${chainId}」没有可用的路由`
+  const summary = `轮换链「${chainId}」全部路由均失败：${parts.join('；')}`
   // Appended only for a pure length failure; a mixed failure keeps the plain
   // summary so the hint cannot misattribute the cause.
   return allRejectedForLength(tried) ? `${summary}\n\n${contextWindowHint(detail.inputTokens)}` : summary

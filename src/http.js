@@ -131,7 +131,7 @@ export function createHandler(deps) {
         try {
           groups = await catalog()
         } catch (cause) {
-          logger?.warn?.(`model-rotation: catalog read failed: ${String(cause)}`)
+          logger?.warn?.(`model-rotation: 读取渠道目录失败：${String(cause)}`)
         }
         sendJson(res, 200, {
           settings,
@@ -153,7 +153,7 @@ export function createHandler(deps) {
       sendJson(res, 404, { error: '未知路由' })
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500
-      if (status >= 500) logger?.warn?.(`model-rotation: settings request failed: ${String(error)}`)
+      if (status >= 500) logger?.warn?.(`model-rotation: 设置请求失败：${String(error)}`)
       sendJson(res, status, { error: status >= 500 ? '设置操作失败' : error.message })
     }
   }

@@ -140,17 +140,17 @@ export function routeCanServe(info, need) {
   if (need.needsImage) {
     const modalities = info?.inputModalities
     if (Array.isArray(modalities) && !modalities.includes('image')) {
-      return { ok: false, reason: 'route cannot accept images' }
+      return { ok: false, reason: '该路由不支持图片输入' }
     }
   }
   if (need.needsTools && info?.toolUpdate === null) {
-    return { ok: false, reason: 'route cannot accept tool declarations' }
+    return { ok: false, reason: '该路由不支持工具声明' }
   }
   const window = info?.contextWindow
   if (typeof window === 'number' && window > 0 && need.inputTokens > 0) {
     const reserve = need.reservedOutputTokens ?? 0
     if (need.inputTokens + reserve > window) {
-      return { ok: false, reason: `request needs ${need.inputTokens} tokens but route window is ${window}` }
+      return { ok: false, reason: `请求约需 ${need.inputTokens} tokens，超出该路由的 ${window} 上下文窗口` }
     }
   }
   return { ok: true }
@@ -174,10 +174,13 @@ export function requirementsOf(options) {
 /**
  * The reasoning levels this plugin offers, weakest first.
  *
- * The providers behind a chain declare five levels (`off`/`low`/`medium`/`high`/
- * `max`), but exposing all of them makes the menu long without adding decisions
- * worth making. Two levels cover the real choice:
+ * The providers behind a chain declare up to seven levels (`off`/`minimal`/`low`/
+ * `medium`/`high`/`xhigh`/`max`), but exposing all of them makes the menu long
+ * without adding decisions worth making. Three levels cover the real choice:
  *
+ * - `off`  — 关闭：the route stops thinking. Only a route that declares `off`
+ *   accepts it; a route that declares no reasoning vocabulary rejects any
+ *   explicit effort at the host, so it is filtered out by the capability gate.
  * - `high` — the provider's own default effort. Listed explicitly as well, so the
  *   menu still offers it after the user has picked `max`.
  * - `max`  — the deepest reasoning a route can do.
@@ -187,7 +190,10 @@ export function requirementsOf(options) {
  * behaviour wanted here: pick "default" and the route decides for itself. Faking a
  * level named `default` would instead send a literal id no provider declares.
  */
-const OFFERED_EFFORTS = Object.freeze(['high', 'max'])
+const OFFERED_EFFORTS = Object.freeze(['off', 'high', 'max'])
+
+/** Display names that should not use the host catalog's English spelling. */
+const EFFORT_DISPLAY_NAMES = Object.freeze({ off: '关闭' })
 
 /** Ordering used when sorting offered levels; unknown ids sort last. */
 const EFFORT_ORDER = Object.freeze(['off', 'minimal', 'low', 'medium', 'high', 'max'])
@@ -204,8 +210,8 @@ function effortRank(id) {
  * The chain is presented to the host as a single model, so it needs a single
  * effort list. Three rules shape the answer:
  *
- * - **Only the offered levels survive.** A provider's `off`/`low`/`medium` are
- *   filtered out, so the menu shows `默认 / high / max`.
+ * - **Only the offered levels survive.** A provider's `minimal`/`low`/`medium`/
+ *   `xhigh` are filtered out, so the menu shows `默认 / 关闭 / high / max`.
  * - **The union across routes, not the intersection.** The dispatcher validates a
  *   requested effort against this list BEFORE the walk runs, so an intersection
  *   would hide `max` when one route lacks it. The capability gate then routes the
@@ -235,7 +241,8 @@ export function reasoningOf(infos) {
       if (!byId.has(effort.id)) {
         byId.set(effort.id, {
           id: effort.id,
-          name: typeof effort.name === 'string' && effort.name !== '' ? effort.name : effort.id,
+          name: EFFORT_DISPLAY_NAMES[effort.id]
+            ?? (typeof effort.name === 'string' && effort.name !== '' ? effort.name : effort.id),
         })
       }
     }
@@ -250,22 +257,29 @@ export function reasoningOf(infos) {
 /**
  * Whether one route can serve a request at the reasoning effort being asked for.
  *
- * A route that declared nothing is treated as compatible (unknown is not
- * "unsupported"). A route that declared a vocabulary but lacks the requested id
- * is a real mismatch: dispatching anyway would make the provider reject the call
- * after the walk has already committed to that route.
+ * The host refuses an explicit effort before provider I/O when the exact model
+ * reports no reasoning metadata (`dsh-llm`: `reasoning === undefined` throws
+ * UNSUPPORTED_REASONING_EFFORT), and does no clamping or downgrading. A route
+ * whose metadata was resolved but carries no vocabulary is therefore a real
+ * mismatch for any explicit effort — dispatching would end the walk on a failure
+ * another route could have served. `info === undefined` (metadata could not be
+ * resolved at all) stays compatible so a probe failure does not shrink the chain;
+ * the host's answer at dispatch still decides.
  *
- * @param {{efforts?: Array<{id: string}>}} info - resolved route metadata.
+ * @param {{efforts?: Array<{id: string}>} | undefined} info - resolved route metadata.
  * @param {string | undefined} requested - the effort the request carries.
  * @returns {{ok: true} | {ok: false, reason: string}} the verdict.
  */
 export function routeSupportsEffort(info, requested) {
   if (typeof requested !== 'string' || requested === '') return { ok: true }
+  if (info === undefined) return { ok: true }
   const efforts = info?.efforts
-  if (!Array.isArray(efforts) || efforts.length === 0) return { ok: true }
+  if (!Array.isArray(efforts) || efforts.length === 0) {
+    return { ok: false, reason: '该路由没有声明推理强度，任何显式档位都会被拒绝' }
+  }
   if (efforts.some(effort => effort?.id === requested)) return { ok: true }
   return {
     ok: false,
-    reason: 'route does not support reasoning effort "' + requested + '"',
+    reason: '该路由不支持推理强度 "' + requested + '"',
   }
 }

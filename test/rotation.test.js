@@ -651,7 +651,7 @@ test('an image request is detected in user messages and tool results', () => {
 test('a text-only route is skipped for an image request', () => {
   const verdict = routeCanServe({ inputModalities: ['text'], contextWindow: 128000 }, { needsImage: true, inputTokens: 10 })
   assert.equal(verdict.ok, false)
-  assert.match(verdict.reason, /image/)
+  assert.match(verdict.reason, /图片/)
 })
 
 test('a vision route is accepted for an image request', () => {
@@ -670,7 +670,7 @@ test('an unknown modality does not reject the route', () => {
 test('a route whose window cannot hold the request is skipped', () => {
   const verdict = routeCanServe({ contextWindow: 1000 }, { needsImage: false, inputTokens: 5000 })
   assert.equal(verdict.ok, false)
-  assert.match(verdict.reason, /window/)
+  assert.match(verdict.reason, /上下文窗口/)
 })
 
 test('token estimation grows with content and tools', () => {
@@ -973,7 +973,7 @@ test('every route failing a capability gate reports a summary', async () => {
   for await (const chunk of prepared.stream({ messages })) chunks.push(chunk)
   const finish = chunks.at(-1)
   assert.equal(finish.reason.kind, 'error')
-  assert.match(finish.reason.failure.message, /skipped/)
+  assert.match(finish.reason.failure.message, /已跳过/)
   cleanup()
 })
 
@@ -1091,15 +1091,23 @@ const EFFORT_ROUTES = [
   { provider: 'p2', model: 'b' },
 ]
 
-test('the chain offers only high and max, as a union across routes', () => {
-  // Providers declare five levels, but the menu is deliberately narrowed. The
-  // union matters: the dispatcher validates against this list BEFORE the walk, so
-  // an intersection would hide `max` whenever one route lacks it.
+test('the chain offers off, high and max, as a union across routes', () => {
+  // Providers declare up to seven levels, but the menu is deliberately narrowed.
+  // The union matters: the dispatcher validates against this list BEFORE the walk,
+  // so an intersection would hide `max` whenever one route lacks it.
   const merged = reasoningOf([
     { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }, { id: 'high' }, { id: 'max' }] },
     { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
   ])
-  assert.deepEqual(merged.efforts.map(effort => effort.id), ['high', 'max'])
+  assert.deepEqual(merged.efforts.map(effort => effort.id), ['off', 'high', 'max'])
+})
+
+test('off is labelled 关闭 in the menu', () => {
+  const merged = reasoningOf([
+    { efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] },
+  ])
+  assert.equal(merged.efforts[0].name, '关闭')
+  assert.equal(merged.efforts[1].name, 'High')
 })
 
 test('a route that only supports high still yields a usable menu', () => {
@@ -1117,21 +1125,23 @@ test('the chain never sets defaultEffort', () => {
   assert.equal('defaultEffort' in merged, false)
 })
 
-test('a chain whose routes offer no high or max exposes none', () => {
+test('a chain exposes only the levels its routes offer', () => {
   // Filtering must not fabricate a menu out of levels we do not offer.
-  assert.equal(reasoningOf([{ efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }] }]), undefined)
+  const offOnly = reasoningOf([{ efforts: [{ id: 'off' }, { id: 'low' }, { id: 'medium' }] }])
+  assert.deepEqual(offOnly.efforts.map(effort => effort.id), ['off'])
+  assert.equal(reasoningOf([{ efforts: [{ id: 'low' }, { id: 'medium' }] }]), undefined)
   assert.equal(reasoningOf([{}, {}]), undefined)
   assert.equal(reasoningOf([]), undefined)
 })
 
-test('resolveModel exposes high and max for the chain', async () => {
+test('resolveModel exposes off, high and max for the chain', async () => {
   const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
     'p1/a': { efforts: [{ id: 'off' }, { id: 'low' }, { id: 'high' }, { id: 'max' }] },
     'p2/b': { efforts: [{ id: 'low' }, { id: 'high' }, { id: 'max' }] },
   })
   const resolved = await adapter.resolveModel(ROUTER_PROVIDER, 'main')
   assert.ok(resolved.reasoning, 'the chain must declare reasoning so the host shows a picker')
-  assert.deepEqual(resolved.reasoning.efforts.map(effort => effort.id), ['high', 'max'])
+  assert.deepEqual(resolved.reasoning.efforts.map(effort => effort.id), ['off', 'high', 'max'])
   assert.equal('defaultEffort' in resolved.reasoning, false, 'absent so the host adds 默认')
   cleanup()
 })
@@ -1191,13 +1201,83 @@ test('an unsupported effort skips the route instead of dispatching it', () => {
   // Dispatching anyway would make the provider reject after the walk committed.
   const verdict = routeSupportsEffort({ efforts: [{ id: 'high' }] }, 'max')
   assert.equal(verdict.ok, false)
-  assert.match(verdict.reason, /reasoning effort/)
+  assert.match(verdict.reason, /推理强度/)
 })
 
-test('an unknown effort vocabulary is treated as compatible', () => {
-  assert.equal(routeSupportsEffort({}, 'max').ok, true)
+test('a route whose metadata declares no reasoning vocabulary rejects explicit efforts', () => {
+  // dsh-llm throws UNSUPPORTED_REASONING_EFFORT when a model reports no
+  // reasoning metadata and the request carries any explicit effort. Skipping it
+  // at the gate is what lets the walk reach a route that does advertise the level.
+  assert.equal(routeSupportsEffort({}, 'max').ok, false)
+  assert.equal(routeSupportsEffort({}, 'off').ok, false)
+  assert.equal(routeSupportsEffort({}, undefined).ok, true)
+  // Metadata could not be resolved at all: stay compatible, the host decides at dispatch.
+  assert.equal(routeSupportsEffort(undefined, 'max').ok, true)
   assert.equal(routeSupportsEffort({ efforts: [{ id: 'max' }] }, 'max').ok, true)
   assert.equal(routeSupportsEffort({ efforts: [{ id: 'low' }] }, undefined).ok, true)
+})
+
+test('a route without reasoning metadata is skipped and the fallback answers', async () => {
+  // Mirrors chain-4: wb-cn/hy4flash-free declares no reasoningEfforts while
+  // trae-cn/DeepSeek-V4.1-Flash advertises high/max. Picking max must not end the
+  // turn on the first route.
+  const llm = fakeLlm(
+    {
+      'p1/a': { chunks: [{ type: 'text-delta', text: 'first' }, { type: 'finish', reason: { kind: 'stop' } }] },
+      'p2/b': { chunks: [{ type: 'text-delta', text: 'fallback' }, { type: 'finish', reason: { kind: 'stop' } }] },
+    },
+    {
+      info: (provider) => (provider === 'p1'
+        ? { context: { contextWindow: 1_000_000 }, inputModalities: ['text'] }
+        : { context: { contextWindow: 1_000_000 }, inputModalities: ['text'], reasoning: { efforts: [{ id: 'high' }, { id: 'max' }] } }),
+    },
+  )
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: EFFORT_ROUTES }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [], reasoningEffort: 'max' })) chunks.push(chunk)
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(llm.calls.map(call => call.key), ['p2/b'], 'the route that cannot take max must never be dispatched')
+  assert.equal(llm.calls[0].config.reasoningEffort, 'max')
+  cleanup()
+})
+
+test('UNSUPPORTED_REASONING_EFFORT from prepareCall fails over to the next route', async () => {
+  // Even with unresolved metadata the gate lets the route through; if the host
+  // then refuses the effort, another route in the chain must still be tried.
+  const llm = fakeLlm({
+    'p2/b': { chunks: [{ type: 'text-delta', text: 'fallback' }, { type: 'finish', reason: { kind: 'stop' } }] },
+  })
+  const realPrepare = llm.prepareCall.bind(llm)
+  llm.resolveModelInfo = async () => undefined
+  llm.prepareCall = async (config) => {
+    if (config.provider === 'p1') {
+      throw Object.assign(
+        new Error('provider "p1" model "a" does not support reasoning effort "' + config.reasoningEffort + '"'),
+        { code: 'UNSUPPORTED_REASONING_EFFORT' },
+      )
+    }
+    return realPrepare(config)
+  }
+  const { adapter, cleanup } = adapterWith([{ id: 'main', routes: EFFORT_ROUTES }], llm)
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [], reasoningEffort: 'max' })) chunks.push(chunk)
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.deepEqual(llm.calls.map(call => call.key), ['p2/b'])
+  cleanup()
+})
+
+test('关闭 (off) reaches a route that declares off and is forwarded as off', async () => {
+  const { adapter, cleanup } = reasoningAdapter(EFFORT_ROUTES, {
+    'p1/a': { efforts: [{ id: 'off' }, { id: 'high' }] },
+    'p2/b': { efforts: [{ id: 'high' }, { id: 'max' }] },
+  })
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [], reasoningEffort: 'off' })) chunks.push(chunk)
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  cleanup()
 })
 
 test('a chain with no route supporting the effort reports why', async () => {
@@ -1210,7 +1290,7 @@ test('a chain with no route supporting the effort reports why', async () => {
   for await (const chunk of prepared.stream({ messages: [], reasoningEffort: 'max' })) chunks.push(chunk)
   const finish = chunks.at(-1)
   assert.equal(finish.reason.kind, 'error')
-  assert.match(finish.reason.failure.message, /reasoning effort/)
+  assert.match(finish.reason.failure.message, /推理强度/)
   cleanup()
 })
 
@@ -1334,11 +1414,11 @@ test('the failure summary names skipped routes with their reason', () => {
   const summary = summarizeFailure(
     'main',
     [{ route: { provider: 'p1', model: 'a' }, code: 'RATE_LIMIT' }],
-    [{ route: { provider: 'p2', model: 'b' }, reason: 'route cannot accept images' }],
+    [{ route: { provider: 'p2', model: 'b' }, reason: '该路由不支持图片输入' }],
   )
-  assert.match(summary, /p1\/a: RATE_LIMIT/)
-  assert.match(summary, /p2\/b: skipped/)
-  assert.match(summary, /images/)
+  assert.match(summary, /p1\/a：请求被限流/)
+  assert.match(summary, /p2\/b：已跳过/)
+  assert.match(summary, /图片/)
 })
 
 test('a walk where every route rejects the length explains what to do', () => {
@@ -1354,8 +1434,8 @@ test('a walk where every route rejects the length explains what to do', () => {
     [],
     { inputTokens: 1_050_000 },
   )
-  assert.match(summary, /wb-proxy\/deepseek-v4\.1-flash: CONTEXT_WINDOW_EXCEEDED/)
-  assert.match(summary, /wb-proxy\/glm-5\.3-flash: CONTEXT_WINDOW_EXCEEDED/)
+  assert.match(summary, /wb-proxy\/deepseek-v4\.1-flash：上下文超出模型上限/)
+  assert.match(summary, /wb-proxy\/glm-5\.3-flash：上下文超出模型上限/)
   assert.match(summary, /换厂商不会更宽松/, 'the hint must rule out the useless move')
   assert.match(summary, /新会话/, 'the hint must offer an action')
   assert.match(summary, /1050K/, 'the hint should quantify the request')
@@ -1381,7 +1461,7 @@ test('a length hint is not added when nothing was attempted', () => {
   // An empty walk has no code to attribute, and the summary already says the
   // chain has no usable route.
   const summary = summarizeFailure('main', [], [])
-  assert.equal(summary, 'rotation chain "main" has no usable route')
+  assert.equal(summary, '轮换链「main」没有可用的路由')
   assert.doesNotMatch(summary, /换厂商/)
 })
 

@@ -41,6 +41,8 @@ window.__ModuleLoader__.load({
       'save': '保存',
       'saved': '已保存',
       'saveFailed': '保存失败',
+      'loadFailed': '加载失败',
+      'chainDefault': '轮换链 {n}',
       'reload': '重新加载',
       'loading': '加载中…',
       'lastHit': '最近命中',
@@ -72,6 +74,8 @@ window.__ModuleLoader__.load({
       'save': 'Save',
       'saved': 'Saved',
       'saveFailed': 'Save failed',
+      'loadFailed': 'Load failed',
+      'chainDefault': 'Rotation chain {n}',
       'reload': 'Reload',
       'loading': 'Loading…',
       'lastHit': 'Last hit',
@@ -149,7 +153,7 @@ window.__ModuleLoader__.load({
     /** Fetch the current settings plus the provider catalog. */
     async function loadState() {
       const response = await fetch(API + '/state', { headers: { accept: 'application/json' } })
-      if (!response.ok) throw new Error('state ' + response.status)
+      if (!response.ok) throw new Error('HTTP ' + response.status)
       return response.json()
     }
 
@@ -162,7 +166,7 @@ window.__ModuleLoader__.load({
       })
       if (!response.ok) {
         const text = await response.text()
-        throw new Error(text || 'save ' + response.status)
+        throw new Error(text || 'HTTP ' + response.status)
       }
       return response.json()
     }
@@ -239,7 +243,7 @@ window.__ModuleLoader__.load({
           setDraft(cloneSettings(next.settings))
           setMessage(null)
         } catch (error) {
-          setMessage({ kind: 'error', text: t('saveFailed') + ': ' + String(error.message ?? error) })
+          setMessage({ kind: 'error', text: t('loadFailed') + ': ' + String(error.message ?? error) })
         }
       }, [])
 
@@ -555,7 +559,7 @@ window.__ModuleLoader__.load({
                   ...current,
                   chains: [
                     ...current.chains,
-                    { id: newChainId(current.chains), name: 'Chain ' + (current.chains.length + 1), enabled: true, routes: [] },
+                    { id: newChainId(current.chains), name: t('chainDefault', { n: current.chains.length + 1 }), enabled: true, routes: [] },
                   ],
                 })),
             },

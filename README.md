@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
-> **状态：0.2.10，已安装并在生产 profile 中日常使用。**
-> 190 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> **状态：0.3.5，已安装并在生产 profile 中日常使用。**
+> 205 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -97,8 +97,9 @@ dsh-model-rotation/
 │   ├── chain.js              125 行 错误分类、链路构建（纯函数）
 │   ├── config.js             189 行 配置存储（原子写、mtime 失效）
 │   ├── attempt.js            328 行 单次尝试的流式与提交语义
-│   ├── capability.js         172 行 图像/工具/上下文能力筛选
-│   ├── adapter.js            517 行 适配器：逐路由尝试、失败降级
+│   ├── capability.js         图像/工具/上下文能力筛选
+│   ├── adapter.js            适配器：逐路由尝试、失败降级
+│   ├── messages.js           错误码与本地网关 503 的中文文案
 │   └── http.js               160 行 设置 HTTP 接口（含来源校验）
 └── test/
     ├── cache.test.js              127 行   5 项：元数据缓存与清理
@@ -107,6 +108,7 @@ dsh-model-rotation/
     ├── cooldown.test.js           299 行  13 项：undefined
     ├── diagnostics.test.js        192 行   9 项：in-flight 计数与诊断
     ├── lifecycle.test.js          168 行   9 项：挂载/卸载、重载隔离
+    ├── messages.test.js                    11 项：中文错误文案、网关 503 识别
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
     ├── rotation.test.js          1535 行  95 项：核心语义
@@ -181,15 +183,16 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 190 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 205 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
-链在模型选择器里会显示一个推理强度下拉，选项为 **默认 / high / max**。
+链在模型选择器里会显示一个推理强度下拉，选项为 **默认 / 关闭 / high / max**。
 
 | 选项 | 含义 | 实际发送 |
 |---|---|---|
 | 默认 | 不指定，由 provider 自己决定 | 不发送 `reasoningEffort` |
+| 关闭 | 关闭思考（`off`，显示名「关闭」） | `reasoningEffort: 'off'` |
 | high | provider 的默认强度 | `reasoningEffort: 'high'` |
 | max | 路由能给出的最深推理 | `reasoningEffort: 'max'` |
 
@@ -208,13 +211,20 @@ effortChoices = [
 如果伪造一个 id 叫 `default` 的档位，会把 `"default"` 这个字符串发给 provider，
 而没有任何 provider 认这个 id。
 
-**只暴露 high 和 max。** provider 通常声明五档（`off/low/medium/high/max`），
-全部列出会让菜单变长而不增加有效选择。
+**只暴露 off / high / max。** provider 通常声明五到七档（`off`/`minimal`/`low`/
+`medium`/`high`/`xhigh`/`max`），全部列出会让菜单变长而不增加有效选择。
+`off` 只在链上有路由声明它时才出现；显示名固定为「关闭」。
 
 **为什么是并集而不是交集。** 一条链的不同路由支持的档位不同（比如
 `trae2api-hub` 有 5 档，`wb-proxy` 只有 3 档）。宿主会在遍历开始**之前**用这个列表
 校验请求，取交集会让 `max` 根本选不到；取并集则由派发前的能力筛选把请求送到真正
-支持它的路由。**未声明档位的路由视为未知，照常放行。**
+支持它的路由。
+
+**没有 reasoning 元数据的路由对显式档位判不支持并跳过。** 宿主在 exact model
+的 `reasoning` 为 `undefined` 时，对任何显式 `reasoningEffort` 直接抛
+`UNSUPPORTED_REASONING_EFFORT`，不降档也不改写；放行只会让整条链在第一条路由上失败。
+`resolveModelInfo` 完全拿不到元数据（`info === undefined`）时仍视为兼容，由宿主在派发时决定。
+`UNSUPPORTED_REASONING_EFFORT` 也已列入 `RETRYABLE_CODES`：派发前被拒时继续尝试后续路由。
 
 ### 3.5.3 当前路由徽标
 
@@ -324,7 +334,7 @@ function finishError(code, message, source) {
 ### 3.6 错误策略（目标第 5 项）
 
 **可降级**（换模型可能成功）：
-`EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, STREAM_CLOSED, MALFORMED_RESPONSE, QUOTA, CONTEXT_WINDOW_EXCEEDED, INVALID_PREPARED_CALL`
+`EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, STREAM_CLOSED, MALFORMED_RESPONSE, QUOTA, CONTEXT_WINDOW_EXCEEDED, INVALID_PREPARED_CALL, UNSUPPORTED_REASONING_EFFORT`
 
 **不可降级**：
 `ABORTED`（用户取消，立即停止）、`AUTH`、`INVALID_REQUEST`、`MODEL_UNSUPPORTED`、
@@ -346,7 +356,7 @@ function finishError(code, message, source) {
 动作，所以提示会明确排除它，改为指出该压缩对话或开新会话，并给出估算的请求规模：
 
 ```
-every route in chain "chain-1" failed — wb-proxy/deepseek-v4.1-flash: CONTEXT_WINDOW_EXCEEDED; wb-proxy/glm-5.3-flash: CONTEXT_WINDOW_EXCEEDED
+轮换链「chain-1」全部路由均失败：wb-proxy/deepseek-v4.1-flash：上下文超出模型上限；wb-proxy/glm-5.3-flash：上下文超出模型上限
 
 提示：所有候选模型都判定上下文超限，这不是某一个厂商的限制，换厂商不会更宽松。当前请求约 1050K tokens（估算）。请开一个新会话继续，或先压缩这段对话再重试。
 ```
@@ -355,6 +365,32 @@ every route in chain "chain-1" failed — wb-proxy/deepseek-v4.1-flash: CONTEXT_
 原因，指向长度的提示会把用户带错方向，因此保留普通摘要。
 
 **未知错误码默认停止**——对一个不理解的错误猜"换个地方重试"，是把一个清晰的错误变成三个。
+
+### 3.6.1 中文错误提示（0.3.5）
+
+宿主只对少数错误码显示内置中文（`AUTH`、`QUOTA` 等），其余直接把 `failure.message`
+显示给用户。所以插件的终止消息全部由 `src/messages.js` 生成中文：
+
+- **错误码不变**：`failure.code` 仍是 `SERVER` / `TRANSPORT` 等宿主码，降级分类、
+  冷却、宿主重试策略和请求日志都不受影响。
+- **常见错误码**：`src/messages.js` 的 `FAILURE_LABELS` 给出中文短标签，
+  如 `TRANSPORT` → 「网络连接失败」、`TIMEOUT` → 「请求超时」。
+- **本地网关 503**：`gatewayHint()` 识别网关响应体里的 `no CN account available`、
+  `no usable account`、`no healthy account available`、`reserve_credits_exhausted`，
+  替换成可操作的中文说明。例如 Trae 网关的 503 显示为：
+
+```
+轮换链「chain-x」全部路由均失败：trae2api-hub/DeepSeek-V4.1-Flash：本地 Trae 网关账号池暂无可用账号（全部冷却中、已停用或额度耗尽）
+```
+
+  网关名按路由 provider 前缀判断（`trae*` → Trae，`wb*` → WorkBuddy）。
+- **其他英文文案**：跳过原因、超时、空响应、断流、未知链、设置读取失败、卡片保存/
+  加载失败等也改为中文。
+- **保留原始细节**：非网关失败的中文标签后会附上上游原文（`中文标签：原文`），
+  便于排查；网关 503 的原文被中文说明替代，原始错误码仍在 `failure.code` 里。
+
+对应测试在 `test/messages.test.js`（11 项），覆盖 503 识别、余额保护线、未知码回退、
+错误码中文标签完整性。
 
 ### 3.7 与 dsh-llm-retry 的边界（目标第 7 项）
 
@@ -457,11 +493,11 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 190/190
+### 4.1 单元测试 205/205
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
-node --test test/cache.test.js test/card-render.test.js test/client.test.js test/cooldown.test.js test/diagnostics.test.js test/lifecycle.test.js test/move-bar.test.js test/retry-boundary.test.js test/rotation.test.js test/route-badge.test.js
+node --test test/cache.test.js test/card-render.test.js test/client.test.js test/cooldown.test.js test/diagnostics.test.js test/lifecycle.test.js test/messages.test.js test/move-bar.test.js test/retry-boundary.test.js test/rotation.test.js test/route-badge.test.js
 ```
 
 | 文件 | 断言数 | 覆盖 |
@@ -472,9 +508,10 @@ node --test test/cache.test.js test/card-render.test.js test/client.test.js test
 | `cooldown.test.js` | 13 | undefined |
 | `diagnostics.test.js` | 9 | in-flight 计数与诊断 |
 | `lifecycle.test.js` | 9 | 挂载/卸载、重载隔离 |
+| `messages.test.js` | 11 | 中文错误文案、网关 503 识别 |
 | `move-bar.test.js` | 10 | undefined |
 | `retry-boundary.test.js` | 7 | 与 llm-retry 边界 |
-| `rotation.test.js` | 5 | 核心语义 |
+| `rotation.test.js` | 99 | 核心语义 |
 | `route-badge.test.js` | 13 | undefined |
 
 ### 4.2 隔离端到端 47/47

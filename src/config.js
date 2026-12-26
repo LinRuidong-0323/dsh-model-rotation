@@ -124,7 +124,7 @@ export class SettingsStore {
       try {
         listener()
       } catch (error) {
-        this.#log(`model-rotation: settings listener failed (${String(error)})`)
+        this.#log(`model-rotation: 设置监听回调失败（${String(error)}）`)
       }
     }
   }
@@ -152,7 +152,7 @@ export class SettingsStore {
     try {
       raw = JSON.parse(readFileSync(this.#file, 'utf8'))
     } catch (cause) {
-      error = `settings file is unreadable; using defaults (${String(cause)})`
+      error = `设置文件无法读取，已使用默认配置（${String(cause)}）`
       this.#log(`model-rotation: ${error}`)
     }
     const settings = normalizeSettings(raw)

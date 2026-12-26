@@ -274,7 +274,7 @@ export function apply(ctx, config = {}) {
         (registered === undefined ? 'undefined' : typeof registered),
     )
   } catch (error) {
-    logger.warn?.(`model-rotation: configurable-provider registration skipped (${String(error)})`)
+    logger.warn?.(`model-rotation: 跳过渠道设置项注册（${String(error)}）`)
   }
 
   // The picker only re-reads its catalog when the registry announces a change.

@@ -38,6 +38,13 @@ export const RETRYABLE_CODES = Object.freeze([
   // handle ended the whole walk — 30 of 40 recorded failures were this code, each
   // one stopping at the first route with the remaining routes never tried.
   'INVALID_PREPARED_CALL',
+  // The route's model declares no reasoning vocabulary, or lacks the requested
+  // level, so the host refuses before any provider I/O. That is a property of
+  // this model, not of the conversation: a later route in the chain advertises
+  // the level (the chain vocabulary is a union) and can answer. Seen in the
+  // wild as "wb-cn/hy4flash-free does not support reasoning effort max"
+  // stopping chain-4 before its DeepSeek-V4.1-Flash fallback was ever tried.
+  'UNSUPPORTED_REASONING_EFFORT',
 ])
 
 /**

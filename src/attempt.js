@@ -79,7 +79,7 @@ export function describe(error) {
   try {
     return String(error)
   } catch {
-    return 'route failed'
+    return '路由请求失败'
   }
 }
 
@@ -113,15 +113,17 @@ export function codeOf(value) {
 export function classifyUnfinishedStream(state) {
   if (!state.sawFinish) {
     if (!state.sawAnyChunk) {
-      return { kind: 'failed', code: 'EMPTY_RESPONSE', message: 'route produced no output' }
+      return { kind: 'failed', code: 'EMPTY_RESPONSE', message: '路由没有返回任何内容' }
     }
     return {
       kind: 'failed',
       code: 'STREAM_CLOSED',
-      message: state.committed ? 'stream ended after output without a finish reason' : 'stream ended without a finish reason',
+      message: state.committed
+        ? '开始输出后响应流提前结束，没有收到结束标记'
+        : '响应流提前结束，没有收到结束标记',
     }
   }
-  return { kind: 'failed', code: 'EMPTY_RESPONSE', message: 'route produced no output' }
+  return { kind: 'failed', code: 'EMPTY_RESPONSE', message: '路由没有返回任何内容' }
 }
 
 /**
@@ -177,7 +179,7 @@ export function runAttempt(stream, options = {}) {
       // Settle here rather than waiting for the loop to notice: the loop is
       // blocked inside `iterator.next()`, which may never resolve. The reader
       // sees the attempt end; the stuck upstream is abandoned below.
-      settle({ kind: 'failed', code: 'TIMEOUT', message: `no progress for ${idleTimeoutMs}ms` })
+      settle({ kind: 'failed', code: 'TIMEOUT', message: `超过 ${idleTimeoutMs}ms 没有收到新内容` })
       // Leaving the upstream running would keep a provider busy for a turn
       // nobody is waiting for. The close is bounded, so it cannot block.
       void closeUpstream()

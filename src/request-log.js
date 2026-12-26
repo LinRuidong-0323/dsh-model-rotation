@@ -106,7 +106,7 @@ export class RequestLog {
       } catch {
         // Nothing to clean up.
       }
-      this.#log(`model-rotation: request log write failed (${String(error)})`)
+      this.#log(`model-rotation: 请求日志写入失败（${String(error)}）`)
     }
   }
 
