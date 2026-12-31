@@ -845,9 +845,31 @@ test('a failure after commit ends the turn instead of switching', async () => {
   cleanup()
 })
 
-test('a terminal failure stops the walk instead of trying the rest', async () => {
+test('an AUTH failure fails over instead of stopping the walk', async () => {
+  // Chains mix providers behind independent local gateways, each with its own
+  // key. One gateway's expired key does not condemn the sibling routes: seen
+  // in the wild as aiwork/kimi-k3 returning AUTH while wb-proxy/kimi-k3.1-pro
+  // was perfectly healthy. AUTH now fails over and earns a cooldown.
   const llm = fakeLlm({
     'p1/a': { chunks: [{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH' } } }] },
+    'p2/b': { chunks: [{ type: 'text-delta', text: 'healthy' }, { type: 'finish', reason: { kind: 'stop' } }] },
+  })
+  const { adapter, cleanup } = adapterWith(
+    [{ id: 'main', routes: [{ provider: 'p1', model: 'a' }, { provider: 'p2', model: 'b' }] }],
+    llm,
+  )
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
+  assert.equal(chunks[0].text, 'healthy', 'the healthy sibling route must answer')
+  assert.deepEqual(llm.calls.map(c => c.key), ['p1/a', 'p2/b'], 'AUTH must not end the walk')
+  assert.equal(adapter.cooldown.isCooling({ provider: 'p1', model: 'a' }), true, 'the dead key is cooled down')
+  cleanup()
+})
+
+test('a terminal failure stops the walk instead of trying the rest', async () => {
+  const llm = fakeLlm({
+    'p1/a': { chunks: [{ type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST' } } }] },
     'p2/b': { chunks: [{ type: 'text-delta', text: 'should not run' }, { type: 'finish', reason: { kind: 'stop' } }] },
   })
   const { adapter, cleanup } = adapterWith(
@@ -857,8 +879,8 @@ test('a terminal failure stops the walk instead of trying the rest', async () =>
   const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
   const chunks = []
   for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
-  assert.equal(chunks.at(-1).reason.failure.code, 'AUTH')
-  assert.deepEqual(llm.calls.map(c => c.key), ['p1/a'], 'AUTH must not fall over')
+  assert.equal(chunks.at(-1).reason.failure.code, 'INVALID_REQUEST')
+  assert.deepEqual(llm.calls.map(c => c.key), ['p1/a'], 'a terminal code must not fall over')
   cleanup()
 })
 

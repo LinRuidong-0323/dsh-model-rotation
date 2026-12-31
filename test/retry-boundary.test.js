@@ -147,15 +147,24 @@ test('a re-entry after the cooldown expires tries the original head again', asyn
   cleanup()
 })
 
-test('a terminal failure is not retried inside the same walk', async () => {
+test('an AUTH failure now fails over inside the same walk', async () => {
+  // Chains mix providers behind independent local gateways; one gateway's dead
+  // key must not end the walk while sibling routes are healthy. The failed
+  // route earns a cooldown, so the re-entry (owned by llm-retry) starts from
+  // the healthy head.
   const { adapter, calls, cleanup } = build(
     {
       'p1/a': { chunks: [{ type: 'finish', reason: { kind: 'error', failure: { code: 'AUTH' } } }] },
-      'p2/b': { chunks: [{ type: 'text-delta', text: 'should not run' }, { type: 'finish', reason: { kind: 'stop' } }] },
+      'p2/b': { chunks: [{ type: 'text-delta', text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }] },
     },
     [{ id: 'main', routes: [{ provider: 'p1', model: 'a' }, { provider: 'p2', model: 'b' }] }],
   )
   await walk(adapter, 'main')
-  assert.deepEqual(calls, ['p1/a'], 'AUTH ends the walk; llm-retry owns what happens next')
+  assert.deepEqual(calls, ['p1/a', 'p2/b'], 'AUTH must fall over to the healthy sibling route')
+  assert.equal(
+    adapter.cooldown.isCooling({ provider: 'p1', model: 'a' }),
+    true,
+    'an AUTH failure earns a cooldown like any retryable failure',
+  )
   cleanup()
 })

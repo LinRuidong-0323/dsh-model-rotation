@@ -13,6 +13,12 @@
 
 /** Failure codes where a different model is worth trying. */
 export const RETRYABLE_CODES = Object.freeze([
+  // A rejected credential fails identically on the SAME provider, but real
+  // chains mix providers behind independent local gateways, each with its own
+  // key: when one gateway's key expires, the sibling routes are perfectly
+  // healthy and must still be tried. The failed route also earns a cooldown,
+  // so a dead route costs one fast attempt per walk, not a loop.
+  'AUTH',
   'EMPTY_RESPONSE',
   'RATE_LIMIT',
   'SERVER',
@@ -50,12 +56,12 @@ export const RETRYABLE_CODES = Object.freeze([
 /**
  * Codes where another model is pointless or actively harmful.
  *
- * `ABORTED` is the user stopping the turn; the rest are request-shape or
- * credential problems that would fail identically everywhere.
+ * `ABORTED` is the user stopping the turn; the rest are request-shape problems
+ * that would fail identically everywhere. `AUTH` is deliberately NOT here —
+ * see the comment inside `RETRYABLE_CODES`.
  */
 export const TERMINAL_CODES = Object.freeze([
   'ABORTED',
-  'AUTH',
   'INVALID_REQUEST',
   'MODEL_UNSUPPORTED',
   'NO_ADAPTER',

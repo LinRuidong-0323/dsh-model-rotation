@@ -245,7 +245,7 @@ test('a success clears the cooldown so the next request starts at the head', asy
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
-test('a terminal failure does not start a cooldown', async () => {
+test('an AUTH failure starts a cooldown like any retryable failure', async () => {
   const c = clock()
   const { adapter, calls, cleanup } = build(
     {
@@ -256,11 +256,11 @@ test('a terminal failure does not start a cooldown', async () => {
   )
 
   await drain(adapter)
-  assert.deepEqual(calls, ['p1/a'], 'AUTH does not fall over')
+  assert.deepEqual(calls, ['p1/a', 'p2/b'], 'AUTH fails over to the healthy sibling')
   assert.equal(
     adapter.cooldown.isCooling({ provider: 'p1', model: 'a' }),
-    false,
-    'a terminal failure must not hide the route',
+    true,
+    'a dead key must be held out for the next walk',
   )
   cleanup()
 })

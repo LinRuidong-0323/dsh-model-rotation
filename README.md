@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.3.5，已安装并在生产 profile 中日常使用。**
-> 206 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 207 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -183,7 +183,7 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 206 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 207 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
@@ -334,11 +334,18 @@ function finishError(code, message, source) {
 ### 3.6 错误策略（目标第 5 项）
 
 **可降级**（换模型可能成功）：
-`EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, STREAM_CLOSED, MALFORMED_RESPONSE, QUOTA, CONTEXT_WINDOW_EXCEEDED, INVALID_PREPARED_CALL, UNSUPPORTED_REASONING_EFFORT`
+`AUTH, EMPTY_RESPONSE, RATE_LIMIT, SERVER, TIMEOUT, TRANSPORT, STREAM_CLOSED, MALFORMED_RESPONSE, QUOTA, CONTEXT_WINDOW_EXCEEDED, INVALID_PREPARED_CALL, UNSUPPORTED_REASONING_EFFORT`
 
 **不可降级**：
-`ABORTED`（用户取消，立即停止）、`AUTH`、`INVALID_REQUEST`、`MODEL_UNSUPPORTED`、
+`ABORTED`（用户取消，立即停止）、`INVALID_REQUEST`、`MODEL_UNSUPPORTED`、
 `NO_ADAPTER`、`UNKNOWN_MODEL`、`UNSUPPORTED_CONTENT`
+
+`AUTH` **是可降级的（0.3.7 起）**：此前把它当终止码的理由——"key 失效在每条
+路由上都会同样失败"——只在**同一 provider 内**成立。实际链路是跨渠道混合的
+（aiwork / wb-proxy / wb-init / trae2api-hub 各自独立凭据），一个网关的 key
+失效时兄弟路由完全健康。实例：`aiwork/kimi-k3` 返回 AUTH，整条链在第一条路由
+就停下，`wb-proxy/kimi-k3.1-pro` 根本没被尝试。现在 AUTH 降级，且失效路由进
+冷却（同其他可降级码），死路由每轮只多花一次快速失败，不会循环。
 
 `CONTEXT_WINDOW_EXCEEDED` **是可降级的**：不同 provider 对"超限"的判定标准不同
 （token / 字符 / 是否含 system prompt），一个说超了，另一个未必。
@@ -349,7 +356,7 @@ function finishError(code, message, source) {
 分类，走了"未知码默认终止"的分支，导致第一个模型失败后整条链停下——请求日志里 40 次
 失败有 30 次是它，每次 `tried=1`。
 
-> **不要**把它当成"未知码一律降级"的理由。`AUTH`、`INVALID_REQUEST` 这类错误在每条
+> **不要**把它当成"未知码一律降级"的理由。`INVALID_REQUEST` 这类错误在每条
 > 路由上都会同样失败，降级只会让用户多看几次同样的错误。未知码默认终止这条边界要守住。
 
 **整条链都因超限失败时，摘要会追加可操作提示。** 此时"换厂商"恰恰是已经发生过的
@@ -414,8 +421,9 @@ function finishError(code, message, source) {
 **关键约束：冷却只能重排，不能清空链。** 所有路由都在冷却时，`partition()` 返回
 原始顺序，链仍会被遍历——一条"什么都不试"的链比一条慢的链更糟。
 
-**只有可降级的错误码触发冷却。** `AUTH` 等终止码下次还会同样失败，拉黑只会掩盖
-真正的问题；用户取消不是路由的错，也不触发。
+**只有可降级的错误码触发冷却。** `INVALID_REQUEST` 等终止码下次还会同样失败，拉黑只会掩盖
+真正的问题；用户取消不是路由的错，也不触发。`AUTH` 虽是凭据问题，但跨渠道链上
+兄弟路由可能是好的，所以也降级并进冷却（0.3.7 起）。
 
 ### 3.9 设置界面（目标第 8 项）
 
@@ -493,7 +501,7 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 206/206
+### 4.1 单元测试 207/207
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
