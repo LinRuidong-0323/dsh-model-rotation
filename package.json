@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-model-rotation",
-  "version": "0.3.8",
+  "version": "0.3.9",
   "private": true,
   "description": "Model rotation chains: an ordered list of provider/model routes behind one picker entry, failing over on retryable errors.",
   "license": "MIT",

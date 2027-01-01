@@ -377,11 +377,12 @@ export class RotationAdapter {
       } catch (error) {
         this.#hooks.onAttemptEnd?.()
         const code = codeOf(error)
-        tried.push({ route, code, message: describe(error) })
-        this.#log.warn?.(`model-rotation: ${label} 准备失败（${code ?? 'unknown'}）：${describe(error)}`)
-        if (!shouldFailover(code)) {
+        const detail = describe(error)
+        tried.push({ route, code, message: detail })
+        this.#log.warn?.(`model-rotation: ${label} 准备失败（${code ?? 'unknown'}）：${detail}`)
+        if (!shouldFailover(code, detail)) {
           this.#reportFailure(chainId, tried, skipped, code, { startedAt: walkStarted })
-          yield finishError(code ?? 'UNKNOWN', formatFailure(code, describe(error), route.provider))
+          yield finishError(code ?? 'UNKNOWN', formatFailure(code, detail, route.provider))
           return
         }
         lastCode = code
@@ -427,11 +428,12 @@ export class RotationAdapter {
         })
       } catch (error) {
         const code = codeOf(error)
-        tried.push({ route, code, message: describe(error) })
-        this.#log.warn?.(`model-rotation: ${label} 派发失败（${code ?? 'unknown'}）：${describe(error)}`)
-        if (!shouldFailover(code)) {
+        const detail = describe(error)
+        tried.push({ route, code, message: detail })
+        this.#log.warn?.(`model-rotation: ${label} 派发失败（${code ?? 'unknown'}）：${detail}`)
+        if (!shouldFailover(code, detail)) {
           this.#reportFailure(chainId, tried, skipped, code, { startedAt: walkStarted })
-          yield finishError(code ?? 'UNKNOWN', formatFailure(code, describe(error), route.provider))
+          yield finishError(code ?? 'UNKNOWN', formatFailure(code, detail, route.provider))
           return
         }
         lastCode = code
@@ -490,10 +492,11 @@ export class RotationAdapter {
       // facts the host acts on (`offloadImages`). The summary path below reports
       // every route, but the recovery only needs the most recent one.
       lastFailure = outcome.failure
-      // Only retryable failures earn a cooldown: a terminal one (AUTH, bad
-      // request) would fail identically on the next turn, and holding the route
-      // out would hide the real problem instead of fixing it.
-      if (shouldFailover(outcome.code)) {
+      // Only retryable failures earn a cooldown: a terminal one (bad request)
+      // would fail identically on the next turn, and holding the route out
+      // would hide the real problem instead of fixing it. An "unavailable
+      // model" INVALID_REQUEST fails over, so it cools down like the rest.
+      if (shouldFailover(outcome.code, outcome.message)) {
         const held = this.#cooldown.fail(route)
         this.#log.info?.(`model-rotation: ${label} 进入冷却 ${Math.round(held / 1000)}s`)
       }
@@ -514,7 +517,7 @@ export class RotationAdapter {
         return
       }
 
-      if (!shouldFailover(outcome.code)) {
+      if (!shouldFailover(outcome.code, outcome.message)) {
         this.#reportFailure(chainId, tried, skipped, outcome.code, { startedAt: walkStarted })
         yield finishError(
           outcome.code ?? 'UNKNOWN',

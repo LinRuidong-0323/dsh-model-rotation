@@ -70,16 +70,39 @@ export const TERMINAL_CODES = Object.freeze([
 ])
 
 /**
+ * Patterns marking an `INVALID_REQUEST` that is really "this route's model is
+ * not available here".
+ *
+ * A host maps an upstream 400 to `INVALID_REQUEST`, which reads like a broken
+ * request — but gateways use 400 for a MODEL the account cannot invoke
+ * (Trae/WB: upstream 11102 "model [...] service info not found"). That is a
+ * property of this route, not of the conversation: the sibling routes declare
+ * the model and answer fine. Seen in the wild as chain-9 stopping dead on
+ * `wb-init/deepseek-v4.1-flash-paid` while `wb-proxy/deepseek-v4.1-flash`
+ * served the very next turn.
+ */
+const MODEL_UNAVAILABLE_PATTERN = /11102|service info not found|当前模型不可用|Model unavailable/i
+
+/**
  * Whether a failure should advance the chain.
  *
  * Unknown codes are treated as terminal: guessing "retry elsewhere" for a code
  * this plugin does not understand is how a routing layer turns one clear error
  * into three confusing ones.
+ *
+ * `INVALID_REQUEST` is terminal UNLESS the message names an unavailable model —
+ * a real request-shape error (bad tool schema, bad sampling control) would fail
+ * identically everywhere, but a "model not found here" 400 belongs to the one
+ * route that does not carry the model.
  * @param {string | undefined} code - failure code from the adapter or stream.
+ * @param {unknown} [message] - the raw failure message, when available.
  * @returns {boolean} true when the next route should be tried.
  */
-export function shouldFailover(code) {
+export function shouldFailover(code, message) {
   if (typeof code !== 'string' || code === '') return false
+  if (code === 'INVALID_REQUEST' && typeof message === 'string' && MODEL_UNAVAILABLE_PATTERN.test(message)) {
+    return true
+  }
   if (TERMINAL_CODES.includes(code)) return false
   return RETRYABLE_CODES.includes(code)
 }

@@ -867,6 +867,45 @@ test('an AUTH failure fails over instead of stopping the walk', async () => {
   cleanup()
 })
 
+test('an unavailable-model INVALID_REQUEST fails over to the next route', async () => {
+  // Gateways answer "this account cannot invoke that model" with a 400, which
+  // the host maps to INVALID_REQUEST. It reads like a broken request, but the
+  // upstream 11102 names a model the route does not carry — a property of the
+  // route, not the conversation. Seen in the wild as chain-9 stopping dead on
+  // wb-init/deepseek-v4.1-flash-paid while wb-proxy/deepseek-v4.1-flash served
+  // the very next turn.
+  const upstream = '请求参数无效：upstream 400: {"code":11102,"msg":"model [deepseek-v4.1-flash-paid] service info not found"}'
+  const llm = fakeLlm({
+    'p1/a': { chunks: [{ type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: upstream } } }] },
+    'p2/b': { chunks: [{ type: 'text-delta', text: 'healthy' }, { type: 'finish', reason: { kind: 'stop' } }] },
+  })
+  const { adapter, cleanup } = adapterWith(
+    [{ id: 'main', routes: [{ provider: 'p1', model: 'a' }, { provider: 'p2', model: 'b' }] }],
+    llm,
+  )
+  const prepared = await adapter.prepareCall(ROUTER_PROVIDER, 'main')
+  const chunks = []
+  for await (const chunk of prepared.stream({ messages: [] })) chunks.push(chunk)
+  assert.equal(chunks[0].text, 'healthy', 'the route that carries the model must answer')
+  assert.deepEqual(llm.calls.map(c => c.key), ['p1/a', 'p2/b'], '11102 must fail over')
+  assert.equal(adapter.cooldown.isCooling({ provider: 'p1', model: 'a' }), true, 'the unavailable model cools down')
+  cleanup()
+})
+
+test('a real request-shape INVALID_REQUEST still stops the walk', () => {
+  // A bad tool schema or sampling control fails identically everywhere; the
+  // 11102 pattern must not turn every INVALID_REQUEST into a failover.
+  assert.equal(shouldFailover('INVALID_REQUEST', 'tools.0: schema is invalid'), false)
+  assert.equal(shouldFailover('INVALID_REQUEST', undefined), false)
+  assert.equal(
+    shouldFailover(
+      'INVALID_REQUEST',
+      'upstream 400: {"code":11102,"msg":"model [x] service info not found"}',
+    ),
+    true,
+  )
+})
+
 test('a terminal failure stops the walk instead of trying the rest', async () => {
   const llm = fakeLlm({
     'p1/a': { chunks: [{ type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST' } } }] },

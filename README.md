@@ -1,7 +1,7 @@
 # dsh-model-rotation — 模型轮换插件
 
 > **状态：0.3.5，已安装并在生产 profile 中日常使用。**
-> 207 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
+> 213 项单元测试、63 项隔离端到端、14 项真实 agent 流程、8 项多轮续接、17 项设置接口。
 
 一个 DeepSeek Harness（DSH）插件，把一组 `provider/model` 路由打包成一条"链"，
 在模型选择器里显示为一个条目。选中后按顺序尝试链上每个路由，遇到可重试的失败
@@ -111,7 +111,7 @@ dsh-model-rotation/
     ├── messages.test.js                    11 项：中文错误文案、网关 503 识别
     ├── move-bar.test.js           129 行  10 项：undefined
     ├── retry-boundary.test.js     161 行   7 项：与 llm-retry 边界
-    ├── rotation.test.js          1535 行  100 项：核心语义
+    ├── rotation.test.js          1535 行  103 项：核心语义
     └── route-badge.test.js        390 行  13 项：undefined
 ```
 
@@ -183,7 +183,7 @@ dsh-model-rotation/
 早期版本在这里填 `['text']`，等于替厂商断言"这个模型瞎"，结果整个插件的图片功能
 全被关掉——不只是聊天发图，连 `read` 图片、Office 渲染、子代理带图都会被拒。
 
-**不要把它改回固定值。** 有 207 项单元测试守着这个语义（含"未知保持未知"）。
+**不要把它改回固定值。** 有 213 项单元测试守着这个语义（含"未知保持未知"）。
 
 ### 3.5.2 推理强度
 
@@ -501,7 +501,7 @@ surface 令牌解析出来都是 `#fff`，用它们做底色等于没有高亮�
 
 ## 四、测试证据
 
-### 4.1 单元测试 207/207
+### 4.1 单元测试 213/213
 
 ```powershell
 cd 'D:\Deeseek_HARENSS\创建插件\dsh-model-rotation'
@@ -519,7 +519,7 @@ node --test test/cache.test.js test/card-render.test.js test/client.test.js test
 | `messages.test.js` | 11 | 中文错误文案、网关 503 识别 |
 | `move-bar.test.js` | 10 | undefined |
 | `retry-boundary.test.js` | 7 | 与 llm-retry 边界 |
-| `rotation.test.js` | 100 | 核心语义 |
+| `rotation.test.js` | 103 | 核心语义 |
 | `route-badge.test.js` | 13 | undefined |
 
 ### 4.2 隔离端到端 47/47
