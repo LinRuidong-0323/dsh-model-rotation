@@ -77,6 +77,17 @@ function readJson(req) {
           reject(new HttpError(400, '请求体必须是 JSON 对象'))
           return
         }
+        // A body decoded through the wrong codepage turns every Chinese
+        // character into a literal '?' — valid JSON, so the corruption used to
+        // pass through to the store silently. Refuse strings that look like
+        // they went through such a decode: user-authored fields (names, notes)
+        // are Chinese in practice, and a run of '?' where they belong is never
+        // intentional.
+        const mojibake = findMojibake(value)
+        if (mojibake !== undefined) {
+          reject(new HttpError(400, `检测到乱码（${mojibake} 处 "？"）：请求体编码不是 UTF-8，已拒绝保存以保护现有配置`))
+          return
+        }
         resolve(value)
       } catch {
         reject(new HttpError(400, '请求体不是合法 JSON'))
@@ -84,6 +95,32 @@ function readJson(req) {
     })
     req.on('error', reject)
   })
+}
+
+/**
+ * Count runs of two or more consecutive '?' inside user-authored strings.
+ *
+ * A GBK/UTF-8 decode mismatch maps each unmappable character to ONE '?', so
+ * real text like `免费模型` becomes `????` — a run, never a lone question mark
+ * inside an otherwise intact string. Scanning only the fields a user authors
+ * (chain names, route notes) keeps false positives essentially impossible:
+ * nobody writes `????` as a chain name.
+ * @param {unknown} value - the parsed settings document.
+ * @returns {number | undefined} the number of corrupted runs, or undefined when clean.
+ */
+function findMojibake(value) {
+  let runs = 0
+  const scan = text => {
+    const matches = String(text).match(/\?{2,}/g)
+    if (matches !== null) runs += matches.length
+  }
+  for (const chain of Array.isArray(value?.chains) ? value.chains : []) {
+    if (typeof chain?.name === 'string') scan(chain.name)
+    for (const route of Array.isArray(chain?.routes) ? chain.routes : []) {
+      if (typeof route?.note === 'string') scan(route.note)
+    }
+  }
+  return runs > 0 ? runs : undefined
 }
 
 /** Write a JSON response. */

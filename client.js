@@ -161,7 +161,13 @@ window.__ModuleLoader__.load({
     async function saveState(settings) {
       const response = await fetch(API + '/save', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        // `charset=utf-8` is load-bearing. `JSON.stringify` produces a UTF-16
+        // string that fetch encodes as UTF-8, but a bare `application/json`
+        // content-type lets an intermediary decode the body with the platform
+        // codepage (GBK here); every Chinese character then arrives as '?' and
+        // the store happily persists the mojibake. Declaring the charset makes
+        // the encoding explicit end to end.
+        headers: { 'content-type': 'application/json; charset=utf-8' },
         body: JSON.stringify(settings),
       })
       if (!response.ok) {
